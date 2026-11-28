@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.WebUtilities;
 using OidcBridge.Providers;
 using OidcBridge.Telemetry;
@@ -10,6 +11,8 @@ namespace OidcBridge.Oidc;
 
 internal static partial class OidcEndpoints
 {
+    private static readonly ChunkingCookieManager CorrelationCookies = new() { ChunkSize = 3800 };
+
     public static void MapOidcEndpoints(this WebApplication app)
     {
         app.MapGet("/{provider}/.well-known/openid-configuration", Metadata);
@@ -69,7 +72,8 @@ internal static partial class OidcEndpoints
             code_challenge_methods_supported = new[] { "S256" },
             scopes_supported = OidcService.Scopes,
             claims_supported = new[] { "iss", "sub", "aud", "exp", "iat", "nonce", "at_hash" }
-                .Concat(provider.Claims.Where(claim => claim is "name" or "picture" or "email" or "phone_number" or "preferred_username")).Distinct(),
+                .Concat(provider.Claims.Where(claim => claim is "name" or "picture" or "email" or "email_verified" or
+                    "dingtalk_directory_email" or "phone_number" or "preferred_username")).Distinct(),
             claims_parameter_supported = false,
             request_parameter_supported = false,
             request_uri_parameter_supported = false,
@@ -178,14 +182,21 @@ internal static partial class OidcEndpoints
         }
 
         var issuer = Issuer(providers, provider);
-        var correlation = RandomToken();
+        var correlationId = RandomToken();
         var transaction = new OidcTransaction(client.ClientId, redirect, state, string.Join(' ', scopes),
-            query["nonce"].ToString(), challenge, RandomToken(), Hash(correlation),
+            query["nonce"].ToString(), challenge, correlationId, null,
             provider.CodeChallengeMethods.Contains("S256") ? RandomToken() : string.Empty);
         try
         {
+            var cookieName = CookieName(issuer, correlationId);
+            var ticket = oidc.Seal(issuer, "state", transaction, TimeSpan.FromMinutes(10));
+            if (cookieName.Length + ticket.Length > 7600)
+            {
+                return redirectError("invalid_request", "Authorization parameters exceed the supported browser cookie size.");
+            }
+
             var url = provider.BuildAuthorizationUrl(new AuthorizationRequest(client.ClientId, $"{issuer}/callback",
-                oidc.Seal(issuer, "state", transaction, TimeSpan.FromMinutes(10)), client.UpstreamScope,
+                correlationId, client.UpstreamScope,
                 transaction.UpstreamVerifier.Length > 0 ? Hash(transaction.UpstreamVerifier) : string.Empty,
                 transaction.UpstreamVerifier.Length > 0 ? "S256" : string.Empty, prompt));
             if (url.Length > 8000)
@@ -193,7 +204,7 @@ internal static partial class OidcEndpoints
                 return redirectError("invalid_request", "Authorization parameters exceed the supported URL size.");
             }
 
-            response.Cookies.Append(CookieName(issuer, transaction), correlation, CookieOptions(issuer, TimeSpan.FromMinutes(10)));
+            CorrelationCookies.AppendResponseCookie(request.HttpContext, cookieName, ticket, CookieOptions(issuer, TimeSpan.FromMinutes(10)));
             return Results.Redirect(url);
         }
         catch (OAuthProviderException ex) { return redirectError(ex.Error, ex.Message); }
@@ -214,20 +225,14 @@ internal static partial class OidcEndpoints
             return Results.BadRequest(new OAuthError("invalid_request", "Duplicate callback parameters."));
         }
 
-        var transaction = await oidc.UnsealAsync<OidcTransaction>(issuer, "state", request.Query["state"].ToString());
+        var transaction = await ReadAuthorizationTransactionAsync(request, issuer, oidc);
         if (transaction is null || oidc.FindClient(provider.Name, transaction.ClientId) is not { } client ||
             !client.RedirectUris.Contains(transaction.RedirectUri))
         {
             return Results.BadRequest(new OAuthError("invalid_request", "Invalid or expired authorization state."));
         }
 
-        var cookieName = CookieName(issuer, transaction);
-        if (!request.Cookies.TryGetValue(cookieName, out var correlation) || !FixedEquals(Hash(correlation), transaction.CorrelationHash))
-        {
-            return Results.BadRequest(new OAuthError("invalid_request", "Missing or invalid browser correlation."));
-        }
-
-        response.Cookies.Delete(cookieName, CookieOptions(issuer, null));
+        CorrelationCookies.DeleteCookie(request.HttpContext, CookieName(issuer, transaction.CorrelationId), CookieOptions(issuer, null));
         var upstreamCode = FirstNonEmpty(request.Query["code"], request.Query["authCode"], request.Query["auth_code"]);
         var upstreamError = request.Query["error"].ToString();
         if (!string.IsNullOrEmpty(upstreamError) || string.IsNullOrWhiteSpace(upstreamCode))
@@ -239,6 +244,28 @@ internal static partial class OidcEndpoints
         var code = OidcService.TokenPrefix + oidc.Seal(issuer, "code", new OidcCode(transaction, upstreamCode), TimeSpan.FromMinutes(2));
         return Results.Redirect(QueryHelpers.AddQueryString(transaction.RedirectUri, new Dictionary<string, string?>
         { ["code"] = code, ["state"] = transaction.State, ["iss"] = issuer }));
+    }
+
+    private static async Task<OidcTransaction?> ReadAuthorizationTransactionAsync(HttpRequest request, string issuer, OidcService oidc)
+    {
+        var state = request.Query["state"].ToString();
+        if (IsBase64Url(state, 43))
+        {
+            var ticket = CorrelationCookies.GetRequestCookie(request.HttpContext, CookieName(issuer, state));
+            if (ticket is null)
+            {
+                return null;
+            }
+
+            var transaction = await oidc.UnsealAsync<OidcTransaction>(issuer, "state", ticket);
+            return transaction is not null && FixedEquals(transaction.CorrelationId, state) ? transaction : null;
+        }
+
+        // A rollout can still receive callbacks started before the bridge moved the ticket into the cookie.
+        var legacy = await oidc.UnsealAsync<OidcTransaction>(issuer, "state", state);
+        return legacy?.CorrelationHash is { } hash &&
+            request.Cookies.TryGetValue(CookieName(issuer, legacy.CorrelationId), out var correlation) &&
+            FixedEquals(Hash(correlation), hash) ? legacy : null;
     }
 
     private static async Task<IResult> RedeemCode(HttpRequest request, IOAuthProvider provider, OAuthProviderRegistry providers,
@@ -277,7 +304,7 @@ internal static partial class OidcEndpoints
         var native = await telemetry.ObserveUpstreamAsync(provider.Name, "exchange_code",
             () => provider.ExchangeAuthorizationCodeAsync(upstreamRequest, ct), ct);
         var user = JsonSerializer.SerializeToElement(await telemetry.ObserveUpstreamAsync(provider.Name, "userinfo",
-            () => provider.GetUserInfoAsync(native.AccessToken, ct), ct));
+            () => provider.GetAuthorizationProfileAsync(native, upstreamRequest, ct), ct));
         if (!user.TryGetProperty("sub", out var sub) || sub.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(sub.GetString()))
         {
             throw new JsonException("Missing upstream subject.");
@@ -329,8 +356,8 @@ internal static partial class OidcEndpoints
         response.Headers["Referrer-Policy"] = "no-referrer";
     }
 
-    private static string CookieName(string issuer, OidcTransaction transaction) =>
-        $"{(new Uri(issuer).Scheme == "https" ? "__Secure-" : string.Empty)}oidc-bridge.{new Uri(issuer).Segments.Last().TrimEnd('/')}.{transaction.CorrelationId}";
+    private static string CookieName(string issuer, string correlationId) =>
+        $"{(new Uri(issuer).Scheme == "https" ? "__Secure-" : string.Empty)}oidc-bridge.{new Uri(issuer).Segments.Last().TrimEnd('/')}.{correlationId}";
     private static CookieOptions CookieOptions(string issuer, TimeSpan? lifetime) => new()
     {
         HttpOnly = true,

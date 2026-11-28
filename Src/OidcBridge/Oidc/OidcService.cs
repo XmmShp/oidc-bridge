@@ -142,7 +142,7 @@ public sealed class OidcService : IDisposable
 
         if (scopes.Contains("email"))
         {
-            allowed.UnionWith(["email", "email_verified"]);
+            allowed.UnionWith(["email", "email_verified", "dingtalk_directory_email"]);
         }
 
         if (scopes.Contains("phone"))
@@ -159,6 +159,6 @@ public sealed class OidcService : IDisposable
 }
 
 internal sealed record OidcTransaction(string ClientId, string RedirectUri, string State, string Scope, string Nonce,
-    string CodeChallenge, string CorrelationId, string CorrelationHash, string UpstreamVerifier);
+    string CodeChallenge, string CorrelationId, string? CorrelationHash, string UpstreamVerifier);
 internal sealed record OidcCode(OidcTransaction Transaction, string UpstreamCode);
 internal sealed record OidcAccess(string ClientId, string UpstreamToken, string Subject, string Scope);

@@ -100,3 +100,28 @@ Containers accept the same variables through `-e` or the deployment environment.
 | Traces | ASP.NET Core server spans named by route template and child spans for upstream code exchange and profile retrieval. Inbound W3C trace context correlates requests with the calling service. Browser redirects start separate requests. |
 
 Exported diagnostics omit raw request paths and query strings, OAuth credentials, codes, tokens, cookies, user profiles, and upstream response bodies. Trace context and baggage stay within the bridge's telemetry and are never forwarded to the upstream OAuth platforms.
+
+## DingTalk organization email
+
+Set `DingTalkOrganization:CorpId` for a DingTalk internal application. Give the application permission to read the consenting user's profile and organization directory details. At token exchange, the bridge verifies the selected organization and matches the consenting account to an active directory member. Both email sources come from the [DingTalk directory user details API](https://open.dingtalk.com/document/development/query-user-details).
+
+```json
+{
+  "DingTalkOrganization": {
+    "CorpId": "your-organization-id",
+    "EmailSource": "org_email",
+    "EmailDomain": "example.com",
+    "AssumeEmailVerified": false,
+    "ClientEmailSources": [
+      { "ClientId": "your-dingtalk-app-id", "EmailSource": "email" }
+    ]
+  }
+}
+```
+
+- `EmailSource` accepts `org_email` for the enterprise mailbox or `email` for the ordinary directory email. `ClientEmailSources` is an optional list of overrides by application ID. `EmailDomain` is required when an application uses `org_email`. With an explicit source, a missing or invalid mailbox rejects the exchange instead of selecting the other field.
+- The optional boolean `AssumeEmailVerified` applies only when the upstream response omits the verification flag for the selected address. Set it to `true` only if your organization verifies mailbox ownership. A new explicit source defaults to `false`. An upstream boolean takes precedence. Null and malformed flags do not establish verification. `org_email_verified` applies to `org_email`. A generic `email_verified` applies to the enterprise address only when `email` is absent or contains the same address.
+- `VerifiedDirectoryEmails` can record independently verified `email` bindings using the DingTalk application `ClientId`, member `Subject` (union ID), and exact `Email`. An upstream `false` still takes precedence. Keep bindings in restricted configuration and update them if mailbox ownership changes.
+- With the OIDC `email` scope, the ID token includes standard `email` and `email_verified: true` for a verified address. An address without verification is available as `dingtalk_directory_email`. Organization directory email is available at token exchange, when the bridge has the application's credentials.
+
+For existing organization configurations with no explicit source, the bridge still prefers `org_email` in the enterprise domain. `IncludeDirectoryEmail: true` allows fallback to `email` in that mode. When the verification option is omitted, the legacy mode continues trusting an enterprise mailbox in the configured domain if the upstream response omits the applicable flag. Set `AssumeEmailVerified: false` to require upstream verification for that mailbox.
