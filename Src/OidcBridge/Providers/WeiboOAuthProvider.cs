@@ -26,10 +26,14 @@ public sealed class WeiboOAuthProvider(HttpClient client) : FormOAuthProvider(cl
         var user = document.RootElement;
         var returnedSubject = ProviderHttp.Text(user, "idstr") ?? ProviderHttp.Id(user, "id");
         if (returnedSubject != subject)
+        {
             throw new System.Text.Json.JsonException("Weibo returned a different user.");
+        }
+
         return new
         {
-            sub = subject, name = ProviderHttp.Text(user, "screen_name"),
+            sub = subject,
+            name = ProviderHttp.Text(user, "screen_name"),
             preferred_username = ProviderHttp.Text(user, "screen_name"),
             picture = OAuthRequestHelpers.FirstNonEmpty(ProviderHttp.Text(user, "avatar_hd"), ProviderHttp.Text(user, "avatar_large"), ProviderHttp.Text(user, "profile_image_url")),
             weibo = user.Clone()

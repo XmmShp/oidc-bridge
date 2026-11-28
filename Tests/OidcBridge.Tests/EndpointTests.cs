@@ -1,11 +1,11 @@
-using System.Net;
-using System.Text.Json;
-using System.Collections.Concurrent;
-using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text.Json;
 
 namespace OidcBridge.Tests;
 
@@ -20,8 +20,10 @@ public sealed class EndpointTests
         using var client = factory.CreateClient();
         using var response = await client.PostAsync("/dingtalk/token", new FormUrlEncodedContent(new Dictionary<string, string>
         {
-            ["grant_type"] = "authorization_code", ["client_id"] = "private-client",
-            ["client_secret"] = "private-secret", ["code"] = "private-code"
+            ["grant_type"] = "authorization_code",
+            ["client_id"] = "private-client",
+            ["client_secret"] = "private-secret",
+            ["code"] = "private-code"
         }));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var diagnostics = string.Join("\n", logs.Messages);
@@ -56,7 +58,10 @@ public sealed class EndpointTests
         Assert.Equal(new[] { "dingtalk", "feishu", "gitee", "github", "qq", "weibo" },
             providers.Select(provider => provider.GetProperty("name").GetString()).Order().ToArray());
         foreach (var provider in providers)
+        {
             Assert.EndsWith("/.well-known/openid-configuration", provider.GetProperty("metadata").GetString());
+        }
+
         Assert.Contains(root.RootElement.GetProperty("direct_providers").EnumerateArray(),
             provider => provider.GetProperty("name").GetString() == "gitlab");
     }
@@ -132,14 +137,17 @@ public sealed class EndpointTests
     }
 }
 
-public sealed class OidcBridgeFactory(string baseUrl = "https://auth.example.com", string signingKey = "endpoint test signing seed")
+public sealed class OidcBridgeFactory(string baseUrl = "https://auth.example.com", string? signingKey = null, string? signingKeyPath = null)
     : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder) => builder.ConfigureAppConfiguration(configuration =>
         configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["BaseUrl"] = baseUrl, ["SigningKey"] = signingKey,
-            ["Clients:0:Provider"] = "dingtalk", ["Clients:0:ClientId"] = "app",
+            ["BaseUrl"] = baseUrl,
+            ["SigningKey"] = signingKey ?? (signingKeyPath is null ? TestSigningKeys.Primary : string.Empty),
+            ["SigningKeyPath"] = signingKeyPath,
+            ["Clients:0:Provider"] = "dingtalk",
+            ["Clients:0:ClientId"] = "app",
             ["Clients:0:RedirectUris:0"] = "https://client.example/callback"
         }));
 }

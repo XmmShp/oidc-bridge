@@ -1,7 +1,3 @@
-using System.Collections.Concurrent;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
@@ -15,6 +11,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OidcBridge.Oidc;
 using OidcBridge.Providers;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace OidcBridge.Tests;
 
@@ -71,7 +72,10 @@ public sealed class ClientReloadTests
         using var registry = new OidcClientRegistry(configuration, NullLogger<OidcClientRegistry>.Instance);
         var duplicate = Entry("app", Redirect);
         foreach (var entry in Entry("app", "https://other.example/callback"))
+        {
             duplicate.Add(entry.Key.Replace("Clients:0:", "Clients:1:"), entry.Value);
+        }
+
         provider.Replace(duplicate);
         Assert.Single(registry.Find("dingtalk", "app")!.RedirectUris);
         provider.Replace(new() { ["Clients"] = "typo" });
@@ -93,7 +97,7 @@ public sealed class ClientReloadTests
         using var client = factory.CreateClient();
         using var metadata = JsonDocument.Parse(await client.GetStringAsync("/dingtalk/.well-known/openid-configuration"));
         Assert.Equal("https://auth.example/bridge/dingtalk", metadata.RootElement.GetProperty("issuer").GetString());
-        await AssertSigningKey(client, "reload test seed");
+        await AssertSigningKey(client, TestSigningKeys.Primary);
     }
 
     [Fact]
@@ -104,17 +108,17 @@ public sealed class ClientReloadTests
         var baseUrlVariable = prefix + "BaseUrl";
         var signingKeyVariable = prefix + "SigningKey";
         Environment.SetEnvironmentVariable(baseUrlVariable, "https://environment.example/subroute");
-        Environment.SetEnvironmentVariable(signingKeyVariable, "environment signing seed");
+        Environment.SetEnvironmentVariable(signingKeyVariable, TestSigningKeys.Secondary);
         try
         {
             using var factory = new FileFactory(environmentPrefix: prefix);
             using var client = factory.CreateClient();
             var configuration = factory.Services.GetRequiredService<IConfiguration>();
             Assert.Equal("https://environment.example/subroute", configuration["BaseUrl"]);
-            Assert.Equal("environment signing seed", configuration["SigningKey"]);
+            Assert.Equal(TestSigningKeys.Secondary, configuration["SigningKey"]);
             using var metadata = JsonDocument.Parse(await client.GetStringAsync("/dingtalk/.well-known/openid-configuration"));
             Assert.Equal("https://environment.example/subroute/dingtalk", metadata.RootElement.GetProperty("issuer").GetString());
-            await AssertSigningKey(client, "environment signing seed");
+            await AssertSigningKey(client, TestSigningKeys.Secondary);
         }
         finally
         {
@@ -123,9 +127,10 @@ public sealed class ClientReloadTests
         }
     }
 
-    private static async Task AssertSigningKey(HttpClient client, string expectedSeed)
+    private static async Task AssertSigningKey(HttpClient client, string expectedPem)
     {
-        using var expected = SigningKeyDerivation.Derive(expectedSeed);
+        using var expected = RSA.Create();
+        expected.ImportFromPem(expectedPem);
         using var jwks = JsonDocument.Parse(await client.GetStringAsync("/dingtalk/jwks"));
         Assert.Equal(WebEncoders.Base64UrlEncode(expected.ExportParameters(false).Modulus!),
             jwks.RootElement.GetProperty("keys")[0].GetProperty("n").GetString());
@@ -144,7 +149,7 @@ public sealed class ClientReloadTests
         using var before = await Authorize(client, "new-app");
         Assert.Equal(HttpStatusCode.BadRequest, before.StatusCode);
 
-        factory.Write("new-app", newBaseUrl: "https://changed.example", newSigningKey: "changed seed");
+        factory.Write("new-app", newBaseUrl: "https://changed.example", newSigningKey: TestSigningKeys.Secondary);
         await Until(() => registry.Find("dingtalk", "new-app") is not null);
         using var added = await Authorize(client, "new-app");
         Assert.Equal(HttpStatusCode.Redirect, added.StatusCode);
@@ -219,8 +224,10 @@ public sealed class ClientReloadTests
 
     private static Dictionary<string, string?> Entry(string id, string redirect, string scope = "") => new()
     {
-        ["Clients:0:Provider"] = "dingtalk", ["Clients:0:ClientId"] = id,
-        ["Clients:0:RedirectUris:0"] = redirect, ["Clients:0:UpstreamScope"] = scope
+        ["Clients:0:Provider"] = "dingtalk",
+        ["Clients:0:ClientId"] = id,
+        ["Clients:0:RedirectUris:0"] = redirect,
+        ["Clients:0:UpstreamScope"] = scope
     };
 
     private static Task<HttpResponseMessage> Authorize(HttpClient client, string id = "app") => client.GetAsync(
@@ -255,7 +262,11 @@ public sealed class ClientReloadTests
     private static async Task Until(Func<bool> predicate)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!predicate() && DateTime.UtcNow < deadline) await Task.Delay(50);
+        while (!predicate() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+
         Assert.True(predicate(), "Configuration did not reload within 10 seconds.");
     }
 
@@ -273,10 +284,11 @@ public sealed class ClientReloadTests
             _files = new PhysicalFileProvider(_directory);
             Write("app");
         }
-        public void Write(string? clientId, string redirect = Redirect, string newBaseUrl = "https://auth.example/bridge", string newSigningKey = "reload test seed") =>
+        public void Write(string? clientId, string redirect = Redirect, string newBaseUrl = "https://auth.example/bridge", string? newSigningKey = null) =>
             WriteRaw(JsonSerializer.Serialize(new
             {
-                BaseUrl = newBaseUrl, SigningKey = newSigningKey,
+                BaseUrl = newBaseUrl,
+                SigningKey = newSigningKey ?? TestSigningKeys.Primary,
                 Clients = clientId is null ? Array.Empty<object>() :
                     [new { Provider = "dingtalk", ClientId = clientId, RedirectUris = new[] { redirect } }]
             }));
@@ -294,7 +306,10 @@ public sealed class ClientReloadTests
                 configuration.Sources.Clear();
                 configuration.Add(new JsonConfigurationSource
                 { FileProvider = _files, Path = "clients.json", Optional = false, ReloadOnChange = true, ReloadDelay = 50 });
-                if (_environmentPrefix is not null) configuration.AddEnvironmentVariables(_environmentPrefix);
+                if (_environmentPrefix is not null)
+                {
+                    configuration.AddEnvironmentVariables(_environmentPrefix);
+                }
             });
             builder.ConfigureServices(services =>
             {
@@ -306,12 +321,23 @@ public sealed class ClientReloadTests
         protected override void Dispose(bool disposing)
         {
             base.Dispose(disposing);
-            if (!disposing) return;
+            if (!disposing)
+            {
+                return;
+            }
+
             _files.Dispose();
             var fullPath = Path.GetFullPath(_directory);
             var expectedPrefix = Path.GetFullPath(Path.GetTempPath()) + "oidc-clients-";
-            if (!fullPath.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unsafe temporary directory cleanup.");
-            if (Directory.Exists(fullPath)) Directory.Delete(fullPath, recursive: true);
+            if (!fullPath.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Unsafe temporary directory cleanup.");
+            }
+
+            if (Directory.Exists(fullPath))
+            {
+                Directory.Delete(fullPath, recursive: true);
+            }
         }
     }
 
@@ -321,7 +347,12 @@ public sealed class ClientReloadTests
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> formatter)
-        { if (level >= LogLevel.Warning) Messages.Enqueue(formatter(state, error)); }
+        {
+            if (level >= LogLevel.Warning)
+            {
+                Messages.Enqueue(formatter(state, error));
+            }
+        }
     }
     private sealed class StubProvider : IOAuthProvider
     {

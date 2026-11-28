@@ -12,8 +12,11 @@ internal static class ReloadSafeJsonConfiguration
             // Replace each source in place so environment/command-line precedence stays unchanged.
             configuration.Sources[configuration.Sources.IndexOf(original)] = new ReloadSafeJsonConfigurationSource
             {
-                Path = original.Path!, FileProvider = original.FileProvider, Optional = original.Optional,
-                ReloadOnChange = original.ReloadOnChange, ReloadDelay = original.ReloadDelay,
+                Path = original.Path!,
+                FileProvider = original.FileProvider,
+                Optional = original.Optional,
+                ReloadOnChange = original.ReloadOnChange,
+                ReloadDelay = original.ReloadDelay,
                 OnLoadException = original.OnLoadException
             };
         }

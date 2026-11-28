@@ -1,9 +1,3 @@
-using System.Collections.Concurrent;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
@@ -13,6 +7,12 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using OidcBridge.Providers;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 
 namespace OidcBridge.Tests;
 
@@ -21,7 +21,6 @@ public sealed class OidcTests
     private const string RedirectUri = "https://client.example/callback";
     private const string BaseUrl = "https://auth.example.com/subroute";
     private const string Verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
-    private const string TestSigningKey = "oidc-bridge integration test signing seed";
 
     [Theory]
     [InlineData("dingtalk")]
@@ -96,8 +95,11 @@ public sealed class OidcTests
         var key = new JsonWebKey(jwks.RootElement.GetProperty("keys")[0].GetRawText());
         var validation = await new JsonWebTokenHandler().ValidateTokenAsync(idToken, new TokenValidationParameters
         {
-            ValidIssuer = $"{BaseUrl}/{provider}", ValidAudience = "app", IssuerSigningKey = key,
-            ValidAlgorithms = ["RS256"], ClockSkew = TimeSpan.Zero
+            ValidIssuer = $"{BaseUrl}/{provider}",
+            ValidAudience = "app",
+            IssuerSigningKey = key,
+            ValidAlgorithms = ["RS256"],
+            ClockSkew = TimeSpan.Zero
         });
         Assert.True(validation.IsValid, validation.Exception?.ToString());
         var jwt = (JsonWebToken)validation.SecurityToken;
@@ -108,8 +110,14 @@ public sealed class OidcTests
         Assert.True(jwt.TryGetClaim("iat", out _));
         Assert.True(jwt.TryGetClaim("exp", out _));
         Assert.Equal($"{BaseUrl}/{provider}/callback", backend.RedirectUri);
-        if (provider == "feishu") Assert.Equal(upstream["code_challenge"], Challenge(backend.Verifier!));
-        else Assert.Null(backend.Verifier);
+        if (provider == "feishu")
+        {
+            Assert.Equal(upstream["code_challenge"], Challenge(backend.Verifier!));
+        }
+        else
+        {
+            Assert.Null(backend.Verifier);
+        }
 
         foreach (var method in new[] { HttpMethod.Get, HttpMethod.Post })
         {
@@ -261,7 +269,7 @@ public sealed class OidcTests
         var state = QueryHelpers.ParseQuery(flow.Location.Query)["state"].ToString();
         using var wrongPurpose = await Redeem(client, "dingtalk", "oidc." + state);
         Assert.Equal(HttpStatusCode.BadRequest, wrongPurpose.StatusCode);
-        using var otherFactory = new OidcFactory(key: CreateKey());
+        using var otherFactory = new OidcFactory(key: TestSigningKeys.Secondary);
         using var otherClient = Client(otherFactory);
         using var otherKey = await Redeem(otherClient, "dingtalk", code);
         Assert.Equal(HttpStatusCode.BadRequest, otherKey.StatusCode);
@@ -408,8 +416,8 @@ public sealed class OidcTests
 
     [Theory]
     [InlineData("", BaseUrl)]
-    [InlineData("any signing seed", "http://public.example.com")]
-    public void InvalidOidcConfiguration_FailsAtStartup(string key, string url)
+    [InlineData(null, "http://public.example.com")]
+    public void InvalidOidcConfiguration_FailsAtStartup(string? key, string url)
     {
         using var factory = new OidcFactory(key: key, baseUrl: url);
         Assert.Throws<OptionsValidationException>(() => Client(factory));
@@ -417,13 +425,17 @@ public sealed class OidcTests
 
     private static HttpClient Client(WebApplicationFactory<Program> factory) => factory.CreateClient(new()
     { AllowAutoRedirect = false, HandleCookies = false, BaseAddress = new Uri("https://internal.example") });
-    private static string CreateKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
     private static string Challenge(string value) => WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(value)));
     private static Dictionary<string, string?> Parameters(string scope = "openid profile email") => new()
     {
-        ["response_type"] = "code", ["client_id"] = "app", ["redirect_uri"] = RedirectUri,
-        ["scope"] = scope, ["state"] = "client-state", ["nonce"] = "client-nonce",
-        ["code_challenge"] = Challenge(Verifier), ["code_challenge_method"] = "S256"
+        ["response_type"] = "code",
+        ["client_id"] = "app",
+        ["redirect_uri"] = RedirectUri,
+        ["scope"] = scope,
+        ["state"] = "client-state",
+        ["nonce"] = "client-nonce",
+        ["code_challenge"] = Challenge(Verifier),
+        ["code_challenge_method"] = "S256"
     };
     private sealed record Authorization(Uri Location, string SetCookie)
     { public string Cookie => SetCookie.Split(';')[0]; }
@@ -448,13 +460,21 @@ public sealed class OidcTests
     }
     private static Dictionary<string, string> TokenParameters(string code) => new()
     {
-        ["grant_type"] = "authorization_code", ["code"] = code, ["client_id"] = "app", ["client_secret"] = "secret",
-        ["redirect_uri"] = RedirectUri, ["code_verifier"] = Verifier
+        ["grant_type"] = "authorization_code",
+        ["code"] = code,
+        ["client_id"] = "app",
+        ["client_secret"] = "secret",
+        ["redirect_uri"] = RedirectUri,
+        ["code_verifier"] = Verifier
     };
     private static Task<HttpResponseMessage> Redeem(HttpClient client, string provider, string code, string? parameter = null, string? value = null)
     {
         var parameters = TokenParameters(code);
-        if (parameter is not null) parameters[parameter] = value!;
+        if (parameter is not null)
+        {
+            parameters[parameter] = value!;
+        }
+
         return client.PostAsync($"/{provider}/token", new FormUrlEncodedContent(parameters));
     }
 
@@ -466,17 +486,23 @@ public sealed class OidcTests
             backend ??= new Upstream();
             builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["BaseUrl"] = baseUrl, ["SigningKey"] = key ?? TestSigningKey,
-                ["Clients:0:Provider"] = "dingtalk", ["Clients:0:ClientId"] = "app",
+                ["BaseUrl"] = baseUrl,
+                ["SigningKey"] = key ?? TestSigningKeys.Primary,
+                ["Clients:0:Provider"] = "dingtalk",
+                ["Clients:0:ClientId"] = "app",
                 ["Clients:0:RedirectUris:0"] = RedirectUri,
-                ["Clients:1:Provider"] = "feishu", ["Clients:1:ClientId"] = "app",
+                ["Clients:1:Provider"] = "feishu",
+                ["Clients:1:ClientId"] = "app",
                 ["Clients:1:RedirectUris:0"] = RedirectUri
             }));
             builder.ConfigureServices(services =>
             {
                 services.AddHttpClient<DingTalkOAuthProvider>().ConfigurePrimaryHttpMessageHandler(() => new StubHandler(backend.Send));
                 services.AddHttpClient<FeishuOAuthProvider>().ConfigurePrimaryHttpMessageHandler(() => new StubHandler(backend.Send));
-                if (time is not null) services.AddSingleton<TimeProvider>(time);
+                if (time is not null)
+                {
+                    services.AddSingleton<TimeProvider>(time);
+                }
             });
         }
     }
@@ -501,8 +527,15 @@ public sealed class OidcTests
                 var feishu = request.RequestUri!.Host is "accounts.feishu.cn" or "open.feishu.cn";
                 var code = body.RootElement.GetProperty("code").GetString()!;
                 if (body.RootElement.GetProperty(feishu ? "client_secret" : "clientSecret").GetString() != "secret")
+                {
                     return Json("{\"error\":\"invalid_client\"}", 401);
-                if (!_used.TryAdd(code, true)) return Json("{\"error\":\"invalid_grant\"}", 400);
+                }
+
+                if (!_used.TryAdd(code, true))
+                {
+                    return Json("{\"error\":\"invalid_grant\"}", 400);
+                }
+
                 if (feishu)
                 {
                     RedirectUri = body.RootElement.GetProperty("redirect_uri").GetString();

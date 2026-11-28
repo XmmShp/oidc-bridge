@@ -1,52 +1,88 @@
-using System.Security.Cryptography;
+using Microsoft.Extensions.Options;
 using OidcBridge.Oidc;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace OidcBridge.Tests;
 
 public sealed class SigningKeyTests
 {
-    [Fact]
-    public void VersionOne_HasFixedPublicKeyVector()
-    {
-        using var rsa = SigningKeyDerivation.Derive("oidc-bridge deterministic key test vector v1");
-        // This public fingerprint catches changes in KDF parameters, DRBG use, or RSA generation.
-        Assert.Equal("6C4C8426D9DBAE329F2D80909BE52159E94760891816A34CFDD74214FDA2512A",
-            Convert.ToHexString(SHA256.HashData(rsa.ExportSubjectPublicKeyInfo())));
-        Assert.Equal(2048, rsa.KeySize);
-    }
-
     [Theory]
-    [InlineData("a")]
-    [InlineData("任意字符串 🔑")]
-    [InlineData("  leading and trailing whitespace  ")]
-    [InlineData(" ")]
-    [InlineData("not a PEM private key\nwith a newline")]
-    public void ArbitraryNonEmptyStrings_ReproduceTheEntirePrivateKey(string seed)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoadPreservesTheProvidedRsaKey(bool usePkcs1)
     {
-        using var first = SigningKeyDerivation.Derive(seed);
-        using var second = SigningKeyDerivation.Derive(seed);
-        Assert.True(first.ExportPkcs8PrivateKey().AsSpan().SequenceEqual(second.ExportPkcs8PrivateKey()));
-        var message = "independent instance verification"u8;
-        var signature = first.SignData(message, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        Assert.True(second.VerifyData(message, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-    }
+        using var source = RSA.Create();
+        source.ImportFromPem(TestSigningKeys.Primary);
+        var pem = usePkcs1 ? source.ExportRSAPrivateKeyPem() : source.ExportPkcs8PrivateKeyPem();
 
-    [Theory]
-    [InlineData("seed", "different seed")]
-    [InlineData("seed", " seed")]
-    [InlineData("seed", "seed ")]
-    [InlineData("é", "e\u0301")]
-    public void InputIsExact_WithoutTrimmingOrUnicodeNormalization(string firstSeed, string secondSeed)
-    {
-        using var first = SigningKeyDerivation.Derive(firstSeed);
-        using var second = SigningKeyDerivation.Derive(secondSeed);
-        Assert.False(first.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(second.ExportSubjectPublicKeyInfo()));
+        using var loaded = OidcSigningKey.Load(new() { SigningKey = pem }, AppContext.BaseDirectory);
+
+        Assert.Equal(source.ExportRSAPublicKey(), loaded.ExportRSAPublicKey());
+        var data = "test payload"u8;
+        var signature = loaded.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        Assert.True(source.VerifyData(data, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
     }
 
     [Fact]
-    public void EmptySeed_IsRejected()
+    public async Task StartupAcceptsAKeyFileAndPublishesItsPublicKey()
     {
-        Assert.Throws<ArgumentException>(() => SigningKeyDerivation.Derive(""));
-        Assert.Throws<ArgumentNullException>(() => SigningKeyDerivation.Derive(null!));
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, TestSigningKeys.Primary);
+            using var fromFile = new OidcBridgeFactory(signingKeyPath: path);
+            using var inline = new OidcBridgeFactory();
+            using var fileClient = fromFile.CreateClient();
+            using var inlineClient = inline.CreateClient();
+
+            var jwks = await fileClient.GetStringAsync("/dingtalk/jwks");
+            Assert.Equal(await inlineClient.GetStringAsync("/dingtalk/jwks"), jwks);
+            using var document = JsonDocument.Parse(jwks);
+            Assert.False(document.RootElement.GetProperty("keys")[0].TryGetProperty("d", out _));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void StartupRejectsLegacySeedsWithoutDisclosingTheValue()
+    {
+        const string LegacySeed = "a-test-secret-that-must-not-appear-in-validation";
+        using var factory = new OidcBridgeFactory(signingKey: LegacySeed);
+
+        var error = Assert.Throws<OptionsValidationException>(() => factory.CreateClient());
+
+        Assert.Contains("RSA private key", error.Message);
+        Assert.DoesNotContain(LegacySeed, error.ToString());
+    }
+
+    [Fact]
+    public void LoadRejectsMissingConflictingOrUnreadableSources()
+    {
+        var missingPath = Path.Combine(Path.GetTempPath(), $"oidc-key-{Guid.NewGuid():N}.pem");
+        Assert.Throws<OptionsValidationException>(() => OidcSigningKey.Load(new(), AppContext.BaseDirectory));
+        Assert.Throws<OptionsValidationException>(() => OidcSigningKey.Load(
+            new() { SigningKey = TestSigningKeys.Primary, SigningKeyPath = missingPath }, AppContext.BaseDirectory));
+        var error = Assert.Throws<OptionsValidationException>(() => OidcSigningKey.Load(
+            new() { SigningKeyPath = missingPath }, AppContext.BaseDirectory));
+        Assert.DoesNotContain(missingPath, error.ToString());
+    }
+
+    [Fact]
+    public void LoadRejectsUnsupportedAndWeakKeys()
+    {
+        using var weak = RSA.Create(1024);
+        using var nonRsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var rsa = RSA.Create();
+        rsa.ImportFromPem(TestSigningKeys.Primary);
+
+        foreach (var pem in new[] { weak.ExportRSAPrivateKeyPem(), nonRsa.ExportPkcs8PrivateKeyPem(),
+            rsa.ExportSubjectPublicKeyInfoPem(), $"{TestSigningKeys.Primary}\n{TestSigningKeys.Secondary}" })
+        {
+            Assert.Throws<OptionsValidationException>(() => OidcSigningKey.Load(new() { SigningKey = pem }, AppContext.BaseDirectory));
+        }
     }
 }

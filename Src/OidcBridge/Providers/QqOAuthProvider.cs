@@ -15,18 +15,30 @@ public sealed class QqOAuthProvider(HttpClient client) : FormOAuthProvider(clien
 
     public override string BuildAuthorizationUrl(AuthorizationRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.State)) throw new OAuthProviderException("invalid_request", "QQ requires state.");
+        if (string.IsNullOrWhiteSpace(request.State))
+        {
+            throw new OAuthProviderException("invalid_request", "QQ requires state.");
+        }
+
         return base.BuildAuthorizationUrl(request);
     }
 
     public override async Task<ProviderToken> ExchangeAuthorizationCodeAsync(TokenRequest request, CancellationToken cancellationToken)
     {
         ProviderHttp.RequireRedirectUri(request);
-        if (!string.IsNullOrEmpty(request.CodeVerifier)) throw new OAuthProviderException("invalid_request", "QQ does not support PKCE through this bridge.");
+        if (!string.IsNullOrEmpty(request.CodeVerifier))
+        {
+            throw new OAuthProviderException("invalid_request", "QQ does not support PKCE through this bridge.");
+        }
+
         var url = QueryHelpers.AddQueryString(TokenEndpoint, new Dictionary<string, string?>
         {
-            ["grant_type"] = "authorization_code", ["client_id"] = request.ClientId, ["client_secret"] = request.ClientSecret,
-            ["code"] = request.Code, ["redirect_uri"] = request.RedirectUri, ["fmt"] = "json"
+            ["grant_type"] = "authorization_code",
+            ["client_id"] = request.ClientId,
+            ["client_secret"] = request.ClientSecret,
+            ["code"] = request.Code,
+            ["redirect_uri"] = request.RedirectUri,
+            ["fmt"] = "json"
         });
         using var message = ProviderHttp.Request(HttpMethod.Get, url);
         using var response = await Client.SendAsync(message, cancellationToken);
@@ -51,9 +63,11 @@ public sealed class QqOAuthProvider(HttpClient client) : FormOAuthProvider(clien
         var user = document.RootElement;
         return new
         {
-            sub = subject, name = ProviderHttp.Text(user, "nickname"),
+            sub = subject,
+            name = ProviderHttp.Text(user, "nickname"),
             picture = OAuthRequestHelpers.FirstNonEmpty(ProviderHttp.Text(user, "figureurl_qq_2"), ProviderHttp.Text(user, "figureurl_qq_1")),
-            openid = subject, qq = user.Clone()
+            openid = subject,
+            qq = user.Clone()
         };
     }
 }

@@ -1,7 +1,13 @@
 **/.git
+.standards/
 **/.vs
 **/.vscode
 **/bin
 **/obj
 **/TestResults
 **/*.user
+**/*.pfx
+**/*.p12
+**/*.key
+tls/
+.secrets/
