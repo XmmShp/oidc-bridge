@@ -31,6 +31,7 @@ public sealed class DingTalkOAuthProvider(HttpClient client, IConfiguration? con
             ["response_type"] = "code",
             ["prompt"] = "consent",
             ["scope"] = _organization is not null ? "openid corpid" : string.IsNullOrWhiteSpace(request.Scope) ? "openid" : request.Scope,
+            ["corpId"] = _organization?.CorpId,
             ["state"] = request.State
         });
     }

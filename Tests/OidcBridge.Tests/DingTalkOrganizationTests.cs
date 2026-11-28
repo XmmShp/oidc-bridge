@@ -16,7 +16,10 @@ public sealed class DingTalkOrganizationTests
         using var fixture = new ProviderFixture("dingtalk", _ => Task.FromResult(Json(JsonSerializer.Serialize(
             new { accessToken = "user-token", expireIn = 3600, corpId }))), Organization());
         var authorization = new Uri(fixture.Provider.BuildAuthorizationUrl(Authorization()));
-        Assert.Equal("openid corpid", QueryHelpers.ParseQuery(authorization.Query)["scope"]);
+        var query = QueryHelpers.ParseQuery(authorization.Query);
+        Assert.Equal("openid corpid", query["scope"]);
+        Assert.Contains("corpId", query.Keys);
+        Assert.Equal("test-org", query["corpId"]);
         var failure = await Assert.ThrowsAsync<OAuthProviderException>(() => fixture.Provider.ExchangeAuthorizationCodeAsync(Token(), default));
         Assert.Equal("invalid_grant", failure.Error);
     }

@@ -103,7 +103,7 @@ export OTEL_SERVICE_NAME=oidc-bridge
 
 ## 钉钉组织邮箱
 
-为钉钉内部应用配置 `DingTalkOrganization:CorpId`，并授予应用读取授权用户资料和组织通讯录成员详情的权限。兑换令牌时，Bridge 核验用户授权的组织，并将授权账号匹配到该组织的活跃成员。两个邮箱字段都来自[钉钉通讯录用户详情接口](https://open.dingtalk.com/document/development/query-user-details)。
+为钉钉内部应用配置 `DingTalkOrganization:CorpId`。Bridge 将它作为 `corpId` 参数与 `openid corpid` 授权范围一同发送，让钉钉在授权时直接指定该组织。授予应用读取授权用户资料和组织通讯录成员详情的权限。兑换令牌时，Bridge 核验钉钉返回的组织，并将授权账号匹配到该组织的活跃成员。两个邮箱字段都来自[钉钉通讯录用户详情接口](https://open.dingtalk.com/document/development/query-user-details)。
 
 ```json
 {
