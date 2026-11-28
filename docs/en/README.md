@@ -4,6 +4,21 @@
 
 OIDC Bridge exposes a standard OpenID Connect authorization-code interface for supported OAuth providers. The [project README](../../README.md) covers provider setup, client registration, and local development.
 
+## RSA signing key
+
+Supply one unencrypted RSA private key of at least 2048 bits in PKCS#8 (`PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`) PEM format. Both settings are strings and default to empty. Set `SigningKeyPath` to an absolute path or a path relative to the content root, or set `SigningKey` to the complete PEM with line breaks. Mount the file read-only or inject the inline PEM through your secret store. Share the same key across replicas and restart the service after changing it.
+
+For a fresh installation, create the key in a directory accessible only to the deployment owner. The repository ignores `.secrets/`.
+
+```bash
+umask 077
+mkdir -p .secrets
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out .secrets/oidc-signing.pem
+export SigningKeyPath="$(pwd)/.secrets/oidc-signing.pem"
+```
+
+For an upgrade from a release that derives RSA from a master secret, export its existing private key once in a trusted environment using the source and dependencies of the deployed release. In that release, call `SigningKeyDerivation.Derive(previousSecret)` with the exact previous value and save `ExportPkcs8PrivateKeyPem()` to a protected file. Supply that file as `SigningKeyPath` and remove the old `SigningKey` value before starting the new release. Compare the `kid` and RSA public parameters in JWKS before and after upgrading. Reusing the same RSA key preserves JWKS and allows existing, unexpired tickets and tokens to continue working. Generating a new RSA key changes the JWKS key ID and invalidates previously issued bridge tickets and wrapped access tokens. Coordinate a key change across replicas and allow downstream JWKS caches to refresh.
+
 ## TLS and mTLS
 
 OIDC Bridge can terminate TLS directly in Kestrel. The existing HTTP listener remains available for local development or deployments where a reverse proxy terminates TLS. `BaseUrl` sets the public issuer and callback URLs. It is independent of the listener address, so use the externally reachable HTTPS URL in production.
@@ -41,13 +56,14 @@ Set `Kestrel:Endpoints:Https:ClientCertificateMode` to `RequireCertificate`. Thi
 
 These trust settings apply to listeners that request client certificates. A relative CA path resolves against the content root. The public CA certificate contains no private key. Restart the bridge after replacing the client CA or changing its revocation policy. Kestrel settings use the [configuration precedence in the project README](../../README.md#configuration). Environment variables use `__` between key segments.
 
-Run the following with `./tls/server.pfx` and `./tls/client-ca.pem` mounted read-only. Supply `SigningKey` and the PFX password through the host environment. To serve regular HTTPS, omit the client certificate mode and CA settings.
+Run the following with the TLS files and RSA signing key mounted read-only. Supply the PFX password through the host environment. To serve regular HTTPS, omit the client certificate mode and CA settings.
 
 ```bash
 docker run -d --name oidc-bridge -p 443:8443 \
   --mount type=bind,source="$(pwd)/tls",target=/tls,readonly \
+  --mount type=bind,source="$(pwd)/.secrets",target=/run/secrets,readonly \
   -e BaseUrl=https://auth.example.com \
-  -e SigningKey \
+  -e SigningKeyPath=/run/secrets/oidc-signing.pem \
   -e Kestrel__Endpoints__Https__Url=https://0.0.0.0:8443 \
   -e Kestrel__Endpoints__Https__Certificate__Path=/tls/server.pfx \
   -e Kestrel__Endpoints__Https__Certificate__Password \

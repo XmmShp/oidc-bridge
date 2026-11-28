@@ -10,16 +10,16 @@ builder.Services.AddOptions<KestrelServerOptions>()
 builder.Services.AddOptions<OidcBridgeOptions>()
     .Bind(builder.Configuration)
     .Validate(options => Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var uri) &&
-        uri.Scheme is "http" or "https" && !string.IsNullOrWhiteSpace(uri.Host) &&
+        (uri.Scheme == "https" || uri.Scheme == "http" && uri.IsLoopback) && !string.IsNullOrWhiteSpace(uri.Host) &&
         string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment),
-        "BaseUrl is required and must be an absolute HTTP(S) URL without credentials, query, or fragment.")
+        "BaseUrl must be an absolute HTTPS URL without credentials, query, or fragment (HTTP loopback is allowed).")
     .ValidateOnStart();
-AddProvider<FeishuOAuthProvider>();
-AddProvider<DingTalkOAuthProvider>();
-AddProvider<GitHubOAuthProvider>();
-AddProvider<GiteeOAuthProvider>();
-AddProvider<WeiboOAuthProvider>();
-AddProvider<QqOAuthProvider>();
+addProvider<FeishuOAuthProvider>();
+addProvider<DingTalkOAuthProvider>();
+addProvider<GitHubOAuthProvider>();
+addProvider<GiteeOAuthProvider>();
+addProvider<WeiboOAuthProvider>();
+addProvider<QqOAuthProvider>();
 builder.Services.AddScoped<OAuthProviderRegistry>();
 builder.Services.AddProblemDetails();
 builder.Services.AddSingleton(TimeProvider.System);
@@ -45,7 +45,7 @@ app.MapGet("/", (OAuthProviderRegistry providers) => Results.Ok(new
 app.MapOidcEndpoints();
 app.Run();
 
-void AddProvider<TProvider>() where TProvider : class, IOAuthProvider
+void addProvider<TProvider>() where TProvider : class, IOAuthProvider
 {
     // Some upstream APIs require credentials in their query string. Do not log those URLs
     // or follow redirects to a different upstream host.

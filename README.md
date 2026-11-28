@@ -6,16 +6,16 @@
 
 Adapters support **DingTalk, Feishu, GitHub, Gitee, QQ, and Weibo** using OpenAPI directly, without platform SDKs. Platforms with their own standard OIDC discovery should be integrated directly.
 
-The service is stateless at runtime. It does not store login sessions, authorization codes, user profiles, or tokens, and requires no database, cache, persistent volume, or sticky sessions. All instances derive the same RSA key from the same configured `SigningKey` string. Encrypted tickets and short-lived browser correlation cookies carry the authorization context; userinfo fetches the platform profile on each request.
+The service is stateless at runtime. It does not store login sessions, authorization codes, user profiles, or tokens, and requires no database, cache, persistent volume, or sticky sessions. All replicas load the same configured RSA private key. Encrypted tickets and short-lived browser correlation cookies carry the authorization context; userinfo fetches the platform profile on each request.
 
 ## Configuration
 
-All settings use the standard .NET configuration system at the root. `BaseUrl`, `SigningKey`, and `Clients` can all be configured in `appsettings.json`:
+The bridge reads its settings from the standard .NET configuration system. An example `appsettings.json` follows.
 
 ```json
 {
   "BaseUrl": "https://auth.example.com/subroute",
-  "SigningKey": "a-long-random-secret-string-kept-identical-on-all-instances",
+  "SigningKeyPath": "/run/secrets/oidc-signing.pem",
   "Clients": [
     {
       "Provider": "dingtalk",
@@ -33,20 +33,20 @@ All settings use the standard .NET configuration system at the root. `BaseUrl`, 
 ```
 
 - `BaseUrl` is the required external service base URL, excluding the provider suffix. Production OIDC URLs require HTTPS; HTTP loopback is allowed for local development. Credentials, queries, and fragments are rejected.
-- `SigningKey` is a required non-empty secret string, not a PEM or encoded RSA key. Unicode, whitespace, and punctuation are supported. Input is exact UTF-8: it is not trimmed or Unicode-normalized. A long random value is recommended: someone who guesses this string can reconstruct the private key. Environment variables or a secret manager can keep production secrets out of configuration files.
+- Configure either `SigningKeyPath` (path to a private PEM file) or `SigningKey` (inline private PEM). Both default to empty. See the [signing key and migration guide](docs/en/README.md#rsa-signing-key).
 - `Clients` is the reloadable allowlist of provider/application IDs and exact downstream redirect URIs. Client secrets are not stored. The list may be empty for discovery-only deployment; authorization requires a registered entry. Duplicate provider/client pairs and invalid redirect URIs fail startup.
 - `UpstreamScope` contains native platform permissions. When omitted, the adapter uses its default. OIDC scopes are separate and are never forwarded as native platform permissions.
 
-The platform's app ID and app secret remain the downstream OIDC client's `client_id` and `client_secret`. OIDC is always enabled; there is no optional OAuth-only deployment mode or PEM configuration.
+The platform's app ID and app secret are the downstream OIDC client's `client_id` and `client_secret`. OIDC is always enabled.
 
 The framework's normal configuration precedence is preserved: environment variables override JSON values, and command-line arguments override environment variables. Environment-specific JSON files also retain their normal precedence. For example, these optional overrides replace the corresponding values from `appsettings.json`:
 
 ```bash
 export BaseUrl=https://auth.example.com/subroute
-export SigningKey='a-long-random-secret-string-kept-identical-on-all-instances'
+export SigningKeyPath=/run/secrets/oidc-signing.pem
 ```
 
-`BaseUrl` and `SigningKey` are captured at startup from the merged .NET configuration. `Clients` can be updated at runtime. Kestrel transport settings are described in the [TLS and mTLS deployment guide](docs/en/README.md#tls-and-mtls).
+The service captures `BaseUrl` and the supplied signing key at startup from the merged .NET configuration. `Clients` can be updated at runtime. For transport settings, see the [TLS and mTLS deployment guide](docs/en/README.md#tls-and-mtls).
 
 ### Updating clients without restarting
 
@@ -56,21 +56,9 @@ Startup configuration must be valid. After startup, malformed JSON and invalid c
 
 Authorization, callback, token, and userinfo processing each consult the latest client list. Removing a client blocks subsequent bridge operations, including userinfo with a previously issued wrapped access token. Removing a redirect URI also prevents pending callbacks and code exchanges for that URI. Native scope updates affect future authorizations. Already issued ID Tokens remain verifiable until expiry; configuration reload is not token revocation at downstream applications.
 
-`BaseUrl` and the derived signing key are fixed for the process lifetime. Client reload does not change the issuer, regenerate keys, or invalidate tickets for unchanged clients. Changes to their effective configuration values require restarting the instance, whether those values come from JSON, environment variables, or another standard configuration source.
+Changes to `BaseUrl` or the signing key require restarting the instance, including when a mounted secret file is replaced.
 
 The last valid client snapshot is deployment configuration held in memory, not per-user state. Instances still have no database, shared cache, persisted sessions, or token/code storage. Roll out the same client configuration to every replica; each instance watches and validates its own mounted file.
-
-### Stable key derivation
-
-Derivation **v1** is fixed:
-
-1. PBKDF2-HMAC-SHA512, 210,000 iterations, salt `oidc-bridge/key-derivation/v1`, 64 output bytes.
-2. HMAC-DRBG-SHA512 with the first 48 bytes as its entropy input, the remaining 16 bytes as its nonce, security strength 256, personalization `oidc-bridge/rsa-2048/v1`, and no prediction-resistant reseeding.
-3. Bouncy Castle RSA-2048 generation with exponent 65537 and certainty 128. The dependency version is pinned, and a fixed public-key test vector guards against generation changes during upgrades.
-
-The derived key signs RS256 ID Tokens and protects transaction/code/access-token envelopes. JWKS exposes only the public RSA parameters and a stable key ID. Derivation is performed once at startup per instance and does not depend on host, OS, issuer URL, time, or random startup values. The deterministic DRBG is used only for deriving this key; correlation values and ticket encryption still use fresh cryptographic randomness.
-
-Changing `SigningKey` changes the key pair and invalidates in-flight tickets and wrapped access tokens. Deploy changes consistently across replicas. The initial implementation has one active key and does not provide overlapping key rotation, per-token revocation, or local replay tracking. Do not alter v1 parameters without a key migration.
 
 ### Reverse proxy paths
 
@@ -106,7 +94,7 @@ An explicit provider is required. Unprefixed authorization/token/userinfo/discov
 6. The bridge redeems the original upstream code only at token exchange, with its own callback URI and independent upstream PKCE where supported. Upstream one-time code redemption protects against reuse across bridge instances. It fetches the profile and issues a five-minute RS256 ID Token containing `iss`, `sub`, `aud`, `iat`, `exp`, `at_hash`, and the original `nonce` when supplied.
 7. The OIDC access token is an encrypted/signed envelope containing the native access token, client ID, subject, and granted scopes. It expires at the earlier of one hour and the upstream lifetime, or one hour if no upstream lifetime is given. Userinfo unwraps it, fetches the profile, checks subject consistency, and filters claims by scope. Raw platform objects and unrequested profile/email/phone claims are not exposed.
 
-Any instance with the same `SigningKey`, `BaseUrl`, and client configuration can handle any step. If the platform has consumed a code and a later step fails, restart login. Bridge codes are not locally stored or marked consumed; code reuse is rejected by the platform.
+Any instance with the same RSA private key, `BaseUrl`, and client configuration can handle any step. If the platform has consumed a code and a later step fails, restart login. Bridge codes are not locally stored or marked consumed; code reuse is rejected by the platform.
 
 ### Protocol scope and upstream limitations
 
@@ -114,7 +102,7 @@ The service implements the OIDC authorization-code flow for confidential clients
 
 The bridge has no SSO session, so `prompt=none` returns `login_required`. Native OAuth does not reliably attest authentication age or force fresh authentication: `prompt=login` and valid `max_age` requests return `login_required`, and no `auth_time` is invented. `prompt=select_account` returns `account_selection_required`. Explicit `prompt=consent` is supported for DingTalk/Feishu and returns `consent_required` for other adapters. Display/locales/ACR preferences are best-effort hints and do not cause an error.
 
-See [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html), [Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html), and [Bouncy Castle's C# documentation](https://www.bouncycastle.org/documentation/documentation-c/).
+See [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) and [Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html).
 
 ## Platform adapters
 
@@ -159,22 +147,23 @@ GitLab Self-Managed uses `https://<your-instance>/.well-known/openid-configurati
 ## Run, test, and deploy
 
 ```bash
-# Configure SigningKey in appsettings.json or supply it through an environment variable.
+# Set SigningKeyPath to your RSA private PEM file before running.
 dotnet run --project Src/OidcBridge/OidcBridge.csproj -- --BaseUrl=http://localhost:5292
 dotnet test OidcBridge.slnx --configuration Release
 ```
 
-The default local HTTP URL is `http://localhost:5292`. On this local machine all `dotnet` commands require elevated permissions. Tests cover adapter translation, OIDC endpoints and constraints, signature/nonce/PKCE, callback correlation, scope filtering, tampering, expiry, replay rejection by a stub upstream, cross-instance flows, deterministic key generation with fixed vectors, and real-file client reload with invalid-update recovery and stable issuer/JWKS. Actual platform login requires real credentials and callback registration; tests do not claim live sign-in coverage.
+The default local HTTP URL is `http://localhost:5292`. On this local machine all `dotnet` commands require elevated permissions. Tests cover adapter translation, OIDC endpoints and constraints, signature/nonce/PKCE, callback correlation, scope filtering, tampering, expiry, replay rejection by a stub upstream, cross-instance flows, private key loading and validation, and real-file client reload with invalid-update recovery and stable issuer/JWKS. Actual platform login requires real credentials and callback registration; tests do not claim live sign-in coverage.
 
 For hot updates in containers, prepare `./config/appsettings.json` with the `Clients` list above. Mount the whole configuration directory read-only so atomic file replacement remains visible, and use polling for filesystems that do not deliver change notifications reliably:
 
 ```bash
 docker run -d --name oidc-bridge -p 8080:80 \
   -e BaseUrl=https://auth.example.com \
-  -e SigningKey \
+  -e SigningKeyPath=/run/secrets/oidc-signing.pem \
+  --mount type=bind,source="$(pwd)/.secrets",target=/run/secrets,readonly \
   -e DOTNET_USE_POLLING_FILE_WATCHER=1 \
   --mount type=bind,source="$(pwd)/config",target=/config,readonly \
   ghcr.io/xmmshp/oidc-bridge:latest --contentRoot /config
 ```
 
-This example supplies `SigningKey` from the host environment. Alternatively, configure `BaseUrl` and `SigningKey` in the mounted JSON file and omit their corresponding `-e` flags. Updating the host file applies client changes within the watcher delay (typically a few seconds with polling). Environment variables themselves cannot hot reload. The service never writes to the mounted directory, and no persistent volume for runtime data is needed. GitHub Actions builds/tests the solution and publishes the repository-named GHCR image on pushes to `main` and `v*` tags. The renamed image is available after the first successful publish workflow; previously published packages remain separate.
+Place `oidc-signing.pem` in the mounted secret directory. `BaseUrl` and `SigningKeyPath` can also be set in the mounted JSON file. Updating the host configuration file applies client changes within the watcher delay (typically a few seconds with polling). Environment variables themselves cannot hot reload. The service never writes to the mounted directory, and no persistent volume for runtime data is needed. GitHub Actions builds/tests the solution and publishes the repository-named GHCR image on pushes to `main` and `v*` tags. The renamed image is available after the first successful publish workflow; previously published packages remain separate.

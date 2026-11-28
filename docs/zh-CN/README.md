@@ -4,6 +4,21 @@
 
 OIDC Bridge 将支持的 OAuth 平台接入标准 OpenID Connect 授权码流程。[项目 README](../../README.md) 介绍了平台配置、客户端注册和本地开发方式。
 
+## RSA 签名密钥
+
+请提供一份至少 2048 位的未加密 RSA 私钥，支持 PKCS#8 (`PRIVATE KEY`) 和 PKCS#1 (`RSA PRIVATE KEY`) PEM 格式。两个设置都是字符串，默认为空。可通过 `SigningKeyPath` 指定绝对路径或相对于内容根目录的路径，也可通过 `SigningKey` 提供带换行的完整 PEM。请只读挂载私钥文件，或通过密钥管理系统注入 PEM。所有副本使用同一份私钥，变更后需重启。
+
+全新安装时，在只有部署者可以访问的目录中生成私钥。仓库已忽略 `.secrets/`。
+
+```bash
+umask 077
+mkdir -p .secrets
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out .secrets/oidc-signing.pem
+export SigningKeyPath="$(pwd)/.secrets/oidc-signing.pem"
+```
+
+从使用主密钥派生 RSA 的版本升级时，可在可信环境中使用当前部署版本的源码和依赖导出原私钥。将原配置的完整值传给旧版 `SigningKeyDerivation.Derive(previousSecret)`，再将 `ExportPkcs8PrivateKeyPem()` 的结果写入受保护的文件。启动新版前，将 `SigningKeyPath` 指向该文件并移除旧的 `SigningKey`。核对升级前后 JWKS 的 `kid` 和 RSA 公钥参数。复用原 RSA 私钥可保持 JWKS 一致，未过期的票据和令牌也可以继续使用。生成新 RSA 密钥会改变 JWKS 的 `kid`，并使已签发的 Bridge 票据和封装访问令牌失效。请协调所有副本同步换钥，并给下游留出刷新 JWKS 缓存的时间。
+
 ## TLS 与 mTLS
 
 OIDC Bridge 可以直接在 Kestrel 终止 TLS。本地开发或由反向代理终止 TLS 时，仍可使用原有 HTTP 监听方式。`BaseUrl` 用于生成公开的 issuer 和回调 URL，与监听地址独立。生产环境应填写外部可访问的 HTTPS URL。
@@ -41,13 +56,14 @@ PFX 需要密码时，通过 `Kestrel__Endpoints__Https__Certificate__Password` 
 
 上述信任设置适用于请求客户端证书的监听端点。CA 的相对路径基于内容根目录。公开的 CA 证书不含私钥。替换客户端 CA 或修改吊销检查配置后需重启服务。Kestrel 设置遵循[项目 README 中的配置优先级](../../README.md#configuration)。环境变量用 `__` 分隔配置层级。
 
-以下命令以只读方式挂载 `./tls/server.pfx` 和 `./tls/client-ca.pem`。从宿主机环境传入 `SigningKey` 和 PFX 密码。若使用单向 HTTPS，去掉客户端证书模式和 CA 配置即可。
+以下命令以只读方式挂载 TLS 文件和 RSA 签名私钥。从宿主机环境传入 PFX 密码。若使用单向 HTTPS，去掉客户端证书模式和 CA 配置即可。
 
 ```bash
 docker run -d --name oidc-bridge -p 443:8443 \
   --mount type=bind,source="$(pwd)/tls",target=/tls,readonly \
+  --mount type=bind,source="$(pwd)/.secrets",target=/run/secrets,readonly \
   -e BaseUrl=https://auth.example.com \
-  -e SigningKey \
+  -e SigningKeyPath=/run/secrets/oidc-signing.pem \
   -e Kestrel__Endpoints__Https__Url=https://0.0.0.0:8443 \
   -e Kestrel__Endpoints__Https__Certificate__Path=/tls/server.pfx \
   -e Kestrel__Endpoints__Https__Certificate__Password \

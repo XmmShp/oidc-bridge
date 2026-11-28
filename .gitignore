@@ -8,3 +8,4 @@ TestResults/
 *.p12
 *.key
 /tls/
+/.secrets/

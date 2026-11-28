@@ -1,11 +1,11 @@
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.Configuration;
 
 namespace OidcBridge.Tests;
 
@@ -125,7 +125,7 @@ public sealed class TlsTests
                 new Dictionary<string, string?>
                 {
                     ["BaseUrl"] = "https://auth.example",
-                    ["SigningKey"] = "TLS integration test signing seed",
+                    ["SigningKey"] = TestSigningKeys.Primary,
                     ["Kestrel:Endpoints:Https:Url"] = "https://127.0.0.1:0",
                     ["Kestrel:Endpoints:Https:Certificate:Path"] = Path.Combine(directory, "server.pfx"),
                     ["Kestrel:Endpoints:Https:ClientCertificateMode"] = clientRoot is null ? "NoCertificate" : "RequireCertificate",
