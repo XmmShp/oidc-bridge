@@ -72,7 +72,8 @@ internal static partial class OidcEndpoints
             code_challenge_methods_supported = new[] { "S256" },
             scopes_supported = OidcService.Scopes,
             claims_supported = new[] { "iss", "sub", "aud", "exp", "iat", "nonce", "at_hash" }
-                .Concat(provider.Claims.Where(claim => claim is "name" or "picture" or "email" or "phone_number" or "preferred_username")).Distinct(),
+                .Concat(provider.Claims.Where(claim => claim is "name" or "picture" or "email" or "email_verified" or
+                    "dingtalk_directory_email" or "phone_number" or "preferred_username")).Distinct(),
             claims_parameter_supported = false,
             request_parameter_supported = false,
             request_uri_parameter_supported = false,

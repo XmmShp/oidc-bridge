@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using OidcBridge.Oidc;
 using OidcBridge.Providers;
 using System.Collections.Concurrent;
 using System.Net;
@@ -219,6 +220,34 @@ public sealed class OidcTests
         using var callback = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
         Assert.Equal(clientState, QueryHelpers.ParseQuery(callback.Headers.Location!.Query)["state"]);
+    }
+
+    [Fact]
+    public async Task CallbackAcceptsAnUnexpiredTicketFromBeforeTheCompactStateRollout()
+    {
+        using var factory = new OidcFactory();
+        using var client = Client(factory);
+        var issuer = $"{BaseUrl}/dingtalk";
+        var oidc = factory.Services.GetRequiredService<OidcService>();
+        var correlationId = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        var correlation = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        var transaction = new OidcTransaction("app", RedirectUri, "legacy-client-state", "openid", "", "",
+            correlationId, Challenge(correlation), "");
+        var legacyState = oidc.Seal(issuer, "state", transaction, TimeSpan.FromMinutes(10));
+        var callback = QueryHelpers.AddQueryString("/dingtalk/callback", new Dictionary<string, string?>
+        {
+            ["state"] = legacyState,
+            ["code"] = "legacy-upstream-code"
+        });
+
+        using var missingCookie = await client.GetAsync(callback);
+        Assert.Equal(HttpStatusCode.BadRequest, missingCookie.StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Get, callback);
+        request.Headers.Add("Cookie", $"__Secure-oidc-bridge.dingtalk.{correlationId}={correlation}");
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("legacy-client-state", QueryHelpers.ParseQuery(response.Headers.Location!.Query)["state"]);
     }
 
     [Fact]

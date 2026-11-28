@@ -1,7 +1,7 @@
-using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
 using OidcBridge.Providers;
+using System.Text.Json;
 using static OidcBridge.Tests.ProviderFixture;
 
 namespace OidcBridge.Tests;
@@ -85,17 +85,146 @@ public sealed class DingTalkOrganizationTests
         Assert.Throws<InvalidOperationException>(() => new DingTalkOAuthProvider(client, configuration));
     }
 
-    private static ProviderFixture DirectoryFixture(IConfiguration configuration, string? mailbox, string unionId, bool active) =>
+    [Theory]
+    [InlineData("org_email", "member@enterprise.example")]
+    [InlineData("email", "personal@example.net")]
+    public async Task ConfiguredEmailSourceSelectsExactlyOneField(string source, string expectedAddress)
+    {
+        var configuration = Organization();
+        configuration["DingTalkOrganization:EmailSource"] = source;
+        configuration["DingTalkOrganization:AssumeEmailVerified"] = "true";
+        if (source == "email")
+        {
+            configuration["DingTalkOrganization:EmailDomain"] = null;
+        }
+
+        using var fixture = DirectoryFixture(configuration, "member@enterprise.example", "member-subject", true);
+        var profile = await ReadProfileAsync(fixture, Token());
+
+        Assert.Equal(expectedAddress, profile.GetProperty("email").GetString());
+        Assert.True(profile.GetProperty("email_verified").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("org_email", null, "personal@example.net")]
+    [InlineData("email", "member@enterprise.example", null)]
+    public async Task MissingSelectedEmailDoesNotFallBackToTheOtherField(string source, string? organizationEmail, string? directoryEmail)
+    {
+        var configuration = Organization(includeDirectoryEmail: true);
+        configuration["DingTalkOrganization:EmailSource"] = source;
+        configuration["DingTalkOrganization:AssumeEmailVerified"] = "true";
+        using var fixture = DirectoryFixture(configuration, organizationEmail, "member-subject", true, directoryEmail);
+
+        var failure = await Assert.ThrowsAsync<OAuthProviderException>(() => ReadProfileAsync(fixture, Token()));
+
+        Assert.Equal("invalid_grant", failure.Error);
+    }
+
+    [Theory]
+    [InlineData("email", true, null, null, true)]
+    [InlineData("email", false, null, null, false)]
+    [InlineData("email", true, "false", null, false)]
+    [InlineData("email", false, "true", null, true)]
+    [InlineData("email", true, "\"true\"", null, false)]
+    [InlineData("email", true, "null", null, false)]
+    [InlineData("org_email", true, null, null, true)]
+    [InlineData("org_email", false, null, null, false)]
+    [InlineData("org_email", true, null, "false", false)]
+    [InlineData("org_email", false, null, "true", true)]
+    [InlineData("org_email", false, "true", null, false)]
+    public async Task EmailVerificationUsesTheUpstreamFlagBeforeTheConfiguredAssumption(
+        string source, bool assumeVerified, string? directoryVerification, string? organizationVerification, bool verified)
+    {
+        var configuration = Organization();
+        configuration["DingTalkOrganization:EmailSource"] = source;
+        configuration["DingTalkOrganization:AssumeEmailVerified"] = assumeVerified.ToString();
+        using var fixture = DirectoryFixture(configuration, "member@enterprise.example", "member-subject", true,
+            directoryVerification: directoryVerification, organizationVerification: organizationVerification);
+        var profile = await ReadProfileAsync(fixture, Token());
+
+        var address = source == "email" ? "personal@example.net" : "member@enterprise.example";
+        Assert.Equal(verified ? address : null, profile.GetProperty("email").GetString());
+        Assert.Equal(verified ? JsonValueKind.True : JsonValueKind.Null, profile.GetProperty("email_verified").ValueKind);
+        Assert.Equal(verified ? null : address, profile.GetProperty("dingtalk_directory_email").GetString());
+    }
+
+    [Fact]
+    public async Task ClientEmailSourceOverridesTheOrganizationDefaultOnlyForThatClient()
+    {
+        var configuration = Organization();
+        configuration["DingTalkOrganization:EmailSource"] = "org_email";
+        configuration["DingTalkOrganization:AssumeEmailVerified"] = "true";
+        configuration["DingTalkOrganization:ClientEmailSources:0:ClientId"] = "directory-client";
+        configuration["DingTalkOrganization:ClientEmailSources:0:EmailSource"] = "email";
+        using var fixture = DirectoryFixture(configuration, "member@enterprise.example", "member-subject", true);
+
+        var overridden = await ReadProfileAsync(fixture, Token() with { ClientId = "directory-client" });
+        var standard = await ReadProfileAsync(fixture, Token());
+
+        Assert.Equal("personal@example.net", overridden.GetProperty("email").GetString());
+        Assert.Equal("member@enterprise.example", standard.GetProperty("email").GetString());
+    }
+
+    [Fact]
+    public async Task UpstreamFalseTakesPrecedenceOverARecordedDirectoryBinding()
+    {
+        var configuration = Organization(false, ("app", "member-subject", "personal@example.net"));
+        configuration["DingTalkOrganization:EmailSource"] = "email";
+        using var fixture = DirectoryFixture(configuration, null, "member-subject", true, directoryVerification: "false");
+
+        var profile = await ReadProfileAsync(fixture, Token());
+
+        Assert.Equal(JsonValueKind.Null, profile.GetProperty("email_verified").ValueKind);
+        Assert.Equal("personal@example.net", profile.GetProperty("dingtalk_directory_email").GetString());
+    }
+
+    [Theory]
+    [InlineData("DingTalkOrganization:EmailSource", "loginEmail")]
+    [InlineData("DingTalkOrganization:AssumeEmailVerified", "unknown")]
+    [InlineData("DingTalkOrganization:ClientEmailSources:0:EmailSource", "email")]
+    public void InvalidSourceOrVerificationConfigurationIsRejected(string key, string value)
+    {
+        var configuration = Organization();
+        configuration[key] = value;
+        using var client = new HttpClient();
+
+        Assert.Throws<InvalidOperationException>(() => new DingTalkOAuthProvider(client, configuration));
+    }
+
+    private static async Task<JsonElement> ReadProfileAsync(ProviderFixture fixture, TokenRequest request)
+    {
+        var token = await fixture.Provider.ExchangeAuthorizationCodeAsync(request, default);
+        return JsonSerializer.SerializeToElement(await fixture.Provider.GetAuthorizationProfileAsync(token, request, default));
+    }
+
+    private static ProviderFixture DirectoryFixture(IConfiguration configuration, string? mailbox, string unionId, bool active,
+        string? directoryEmail = "personal@example.net", string? directoryVerification = null, string? organizationVerification = null) =>
         new("dingtalk", request =>
         {
+            var member = new Dictionary<string, object?>
+            {
+                ["userid"] = "member-id",
+                ["unionid"] = unionId,
+                ["active"] = active,
+                ["org_email"] = mailbox,
+                ["email"] = directoryEmail
+            };
+            if (directoryVerification is not null)
+            {
+                member["email_verified"] = JsonSerializer.Deserialize<JsonElement>(directoryVerification);
+            }
+            if (organizationVerification is not null)
+            {
+                member["org_email_verified"] = JsonSerializer.Deserialize<JsonElement>(organizationVerification);
+            }
+
             var response = request.RequestUri!.AbsolutePath switch
             {
                 "/v1.0/oauth2/userAccessToken" => """{"accessToken":"user-token","expireIn":3600,"corpId":"test-org"}""",
                 "/v1.0/contact/users/me" => """{"unionId":"member-subject","email":"profile@example.net"}""",
                 "/v1.0/oauth2/accessToken" => """{"accessToken":"app-token"}""",
                 "/topapi/user/getbyunionid" => """{"errcode":0,"result":{"userid":"member-id"}}""",
-                "/topapi/v2/user/get" => JsonSerializer.Serialize(new
-                    { errcode = 0, result = new { userid = "member-id", unionid = unionId, active, org_email = mailbox, email = "personal@example.net" } }),
+                "/topapi/v2/user/get" => JsonSerializer.Serialize(new { errcode = 0, result = member }),
                 _ => throw new InvalidOperationException("Unexpected provider request.")
             };
             return Task.FromResult(Json(response));

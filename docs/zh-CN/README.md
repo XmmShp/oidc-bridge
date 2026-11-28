@@ -100,3 +100,28 @@ export OTEL_SERVICE_NAME=oidc-bridge
 | 链路 | ASP.NET Core 服务端 span 使用路由模板命名。上游授权码兑换和资料查询各有子 span。入站 W3C 链路上下文可关联调用方，浏览器重定向会发起独立请求。 |
 
 导出的遥测数据会排除原始请求路径和查询参数、OAuth 凭据、授权码、令牌、Cookie、用户资料及上游响应正文。Bridge 不会向上游 OAuth 平台转发链路上下文或 baggage。
+
+## 钉钉组织邮箱
+
+为钉钉内部应用配置 `DingTalkOrganization:CorpId`，并授予应用读取授权用户资料和组织通讯录成员详情的权限。兑换令牌时，Bridge 核验用户授权的组织，并将授权账号匹配到该组织的活跃成员。两个邮箱字段都来自[钉钉通讯录用户详情接口](https://open.dingtalk.com/document/development/query-user-details)。
+
+```json
+{
+  "DingTalkOrganization": {
+    "CorpId": "your-organization-id",
+    "EmailSource": "org_email",
+    "EmailDomain": "example.com",
+    "AssumeEmailVerified": false,
+    "ClientEmailSources": [
+      { "ClientId": "your-dingtalk-app-id", "EmailSource": "email" }
+    ]
+  }
+}
+```
+
+- `EmailSource` 可设为 `org_email`（企业邮箱）或 `email`（普通通讯录邮箱）。`ClientEmailSources` 可按应用 ID 覆盖默认来源。应用使用 `org_email` 时必须填写 `EmailDomain`。显式指定来源后，所选地址缺失或无效会导致兑换令牌失败。
+- 可选布尔值 `AssumeEmailVerified` 仅在上游未返回所选地址的验证标记时生效。请仅在组织已核实邮箱归属时启用。对显式指定的来源，此项默认为 `false`。上游返回的布尔值优先，空值和格式无效的标记都不能据此确认邮箱。`org_email_verified` 对应 `org_email`，通用的 `email_verified` 仅在 `email` 缺失或与企业邮箱是同一个地址时适用于企业邮箱。
+- 可在 `VerifiedDirectoryEmails` 中用钉钉应用 `ClientId`、成员 `Subject`（union ID）和准确的 `Email` 记录独立核验过的普通通讯录邮箱。上游明确返回的 `false` 优先。请限制配置访问权限，并在邮箱归属变化时更新绑定。
+- 请求 OIDC `email` scope 时，已核验地址会以标准 `email` 和 `email_verified: true` 写入 ID Token。未经核验的地址通过 `dingtalk_directory_email` 声明返回。组织通讯录邮箱在令牌兑换阶段读取，该阶段可使用应用凭据。
+
+旧配置未指定任何邮箱来源时，Bridge 继续优先使用符合企业域名的 `org_email`。设置 `IncludeDirectoryEmail: true` 可在此模式下回退到 `email`。若未设置验证开关且上游缺少对应标记，旧模式继续信任符合企业域名的企业邮箱。把 `AssumeEmailVerified` 设为 `false` 后，该邮箱需由上游明确标记为已验证。

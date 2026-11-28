@@ -128,11 +128,7 @@ The protocol layer owns OIDC validation and issuance; `OAuthProviderRegistry` re
 
 No JSAPI, mini-program, or enterprise silent-login flow is provided. WeChat website and Official Account adapters remain unsupported; `/wechat/*` and `/wechat-mp/*` return HTTP 404.
 
-For a DingTalk internal application, set `DingTalkOrganization:CorpId` and `DingTalkOrganization:EmailDomain` together to enable enterprise sign-in. The bridge requests the organization scope and checks that the organization selected during user authorization matches the configured ID. The internal application needs read permissions for the consenting user's profile, organization members and their email. The bridge uses the application's existing credentials during token exchange to match the authenticated subject to an active organization member. Only the directory's `org_email` in the specified enterprise domain is emitted as a verified email in the ID token.
-
-Set `DingTalkOrganization:IncludeDirectoryEmail` to `true` to let clients request the member's ordinary directory email through the `email` scope when a matching enterprise mailbox is unavailable. The bridge emits this address as `dingtalk_directory_email` in the signed ID token. A client can explicitly trust the organization directory for account matching. Control of the mailbox is unverified.
-
-After independently verifying a member controls their directory mailbox, an operator can record that verification in `DingTalkOrganization:VerifiedDirectoryEmails` using the DingTalk application `ClientId`, the member's DingTalk `Subject` (union ID) and the exact verified `Email`. The bridge emits standard `email` and `email_verified: true` claims only if the authenticated user is still an active member of the configured organization and the current directory address matches that record for the requesting client. Changing an address requires a fresh verification. Remove outdated bindings when mailbox ownership changes. Keep these records in restricted deployment configuration.
+For DingTalk internal applications, see the [DingTalk organization email guide](docs/en/README.md#dingtalk-organization-email) for `EmailSource`, per-client email source overrides, and `AssumeEmailVerified`.
 
 Upstream transport failures, rate limits, and malformed responses produce 502; rejected bearer tokens receive a challenge. Upstream error bodies are not returned. Typed HttpClients disable URL logging, cookie storage, and automatic redirects because some platform APIs require credentials in query parameters.
 

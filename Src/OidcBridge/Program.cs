@@ -32,6 +32,7 @@ var app = builder.Build();
 builder.Configuration.KeepValidJsonOnReload();
 // Validate externally supplied keys and client configuration before serving requests.
 _ = app.Services.GetRequiredService<OidcService>();
+_ = app.Services.GetRequiredService<DingTalkOAuthProvider>();
 app.UseExceptionHandler();
 
 app.MapGet("/", (OAuthProviderRegistry providers) => Results.Ok(new

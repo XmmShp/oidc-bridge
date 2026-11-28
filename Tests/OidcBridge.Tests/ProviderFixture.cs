@@ -1,7 +1,7 @@
-using System.Net;
-using System.Text;
 using Microsoft.Extensions.Configuration;
 using OidcBridge.Providers;
+using System.Net;
+using System.Text;
 
 namespace OidcBridge.Tests;
 
@@ -17,9 +17,12 @@ internal sealed class ProviderFixture : IDisposable
         _client = new HttpClient(new StubHandler(send ?? (_ => throw new InvalidOperationException("Unexpected upstream request."))));
         Provider = provider switch
         {
-            "dingtalk" => new DingTalkOAuthProvider(_client, configuration), "feishu" => new FeishuOAuthProvider(_client),
-            "github" => new GitHubOAuthProvider(_client), "gitee" => new GiteeOAuthProvider(_client),
-            "qq" => new QqOAuthProvider(_client), "weibo" => new WeiboOAuthProvider(_client),
+            "dingtalk" => new DingTalkOAuthProvider(_client, configuration),
+            "feishu" => new FeishuOAuthProvider(_client),
+            "github" => new GitHubOAuthProvider(_client),
+            "gitee" => new GiteeOAuthProvider(_client),
+            "qq" => new QqOAuthProvider(_client),
+            "weibo" => new WeiboOAuthProvider(_client),
             _ => throw new ArgumentOutOfRangeException(nameof(provider))
         };
     }

@@ -1,29 +1,38 @@
+using Microsoft.AspNetCore.WebUtilities;
 using System.Net.Mail;
 using System.Text.Json;
-using Microsoft.AspNetCore.WebUtilities;
 
 namespace OidcBridge.Providers;
 
-internal sealed class DingTalkOrganization(HttpClient client, string corpId, string emailDomain, bool includeDirectoryEmail,
+internal sealed class DingTalkOrganization(HttpClient client, string corpId, string? emailDomain, bool includeDirectoryEmail,
+    DingTalkOrganization.EmailSource? defaultSource, IReadOnlyDictionary<string, DingTalkOrganization.EmailSource> clientSources,
+    bool? assumeEmailVerified,
     IReadOnlyDictionary<(string ClientId, string Subject), string> verifiedDirectoryEmails)
 {
     public string CorpId { get; } = corpId;
 
     internal static DingTalkOrganization? FromConfiguration(HttpClient client, IConfiguration? configuration)
     {
-        var expectedCorpId = configuration?["DingTalkOrganization:CorpId"];
-        var trustedDomain = configuration?["DingTalkOrganization:EmailDomain"];
-        if (expectedCorpId is null && trustedDomain is null)
+        var directory = configuration?.GetSection("DingTalkOrganization");
+        if (directory is null || !directory.Exists())
         {
             return null;
         }
-        if (string.IsNullOrWhiteSpace(expectedCorpId) || string.IsNullOrWhiteSpace(trustedDomain) ||
-            Uri.CheckHostName(trustedDomain) != UriHostNameType.Dns || !trustedDomain.Contains('.'))
+
+        var expectedCorpId = directory["CorpId"];
+        var trustedDomain = directory["EmailDomain"];
+        var source = ParseEmailSource(directory["EmailSource"]);
+        var clientSources = ReadClientSources(directory.GetSection("ClientEmailSources"));
+        var needsDomain = source != EmailSource.Directory || clientSources.ContainsValue(EmailSource.Enterprise);
+        if (string.IsNullOrWhiteSpace(expectedCorpId) || needsDomain && string.IsNullOrWhiteSpace(trustedDomain) ||
+            trustedDomain is not null && (Uri.CheckHostName(trustedDomain) != UriHostNameType.Dns || !trustedDomain.Contains('.')))
         {
-            throw new InvalidOperationException("DingTalk organization mode requires a corporation ID and an enterprise email domain.");
+            throw new InvalidOperationException("DingTalk organization mode requires CorpId and a valid EmailDomain when using org_email.");
         }
-        var directory = configuration!.GetSection("DingTalkOrganization");
+
         var includeDirectoryEmail = directory.GetValue<bool>("IncludeDirectoryEmail");
+        var assumeVerified = directory.GetValue<bool?>("AssumeEmailVerified");
+        var directoryEmailEnabled = includeDirectoryEmail || source == EmailSource.Directory || clientSources.ContainsValue(EmailSource.Directory);
         var byIdentity = new Dictionary<(string ClientId, string Subject), string>();
         var addresses = new HashSet<(string ClientId, string Email)>();
         foreach (var entry in directory.GetSection("VerifiedDirectoryEmails").GetChildren())
@@ -31,15 +40,46 @@ internal sealed class DingTalkOrganization(HttpClient client, string corpId, str
             var clientId = entry["ClientId"];
             var subject = entry["Subject"];
             var email = entry["Email"];
-            if (!includeDirectoryEmail || string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(subject) ||
+            if (!directoryEmailEnabled || string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(subject) ||
                 !TryReadMailbox(email, out var mailbox) || !addresses.Add((clientId, mailbox.Address.ToUpperInvariant())) ||
                 !byIdentity.TryAdd((clientId, subject), mailbox.Address))
             {
                 throw new InvalidOperationException("DingTalk verified directory emails require enabled directory lookup, unique client and subject bindings, and one subject per address in each client.");
             }
         }
-        return new DingTalkOrganization(client, expectedCorpId, trustedDomain, includeDirectoryEmail, byIdentity);
+
+        return new DingTalkOrganization(client, expectedCorpId, trustedDomain, includeDirectoryEmail, source, clientSources,
+            assumeVerified, byIdentity);
     }
+
+    private static Dictionary<string, EmailSource> ReadClientSources(IConfigurationSection section)
+    {
+        var sources = new Dictionary<string, EmailSource>(StringComparer.Ordinal);
+        if (section.Value is not null)
+        {
+            throw new InvalidOperationException("DingTalkOrganization:ClientEmailSources must be a list of client email sources.");
+        }
+
+        foreach (var entry in section.GetChildren())
+        {
+            var clientId = entry["ClientId"];
+            if (string.IsNullOrWhiteSpace(clientId) || ParseEmailSource(entry["EmailSource"]) is not { } source ||
+                !sources.TryAdd(clientId, source))
+            {
+                throw new InvalidOperationException("DingTalkOrganization:ClientEmailSources requires a unique ClientId and an EmailSource for each entry.");
+            }
+        }
+
+        return sources;
+    }
+
+    private static EmailSource? ParseEmailSource(string? value) => value switch
+    {
+        null => null,
+        "org_email" => EmailSource.Enterprise,
+        "email" => EmailSource.Directory,
+        _ => throw new InvalidOperationException("DingTalk EmailSource must be org_email or email.")
+    };
 
     internal async Task<DirectoryEmail> ReadEmailAsync(TokenRequest exchange, string unionId, CancellationToken cancellationToken)
     {
@@ -60,33 +100,57 @@ internal sealed class DingTalkOrganization(HttpClient client, string corpId, str
 
         var response = await PostAsync(DirectoryEndpoint("v2/user/get", accessToken), new { userid = userId }, cancellationToken);
         var member = Result(response, "member details");
-        var mailbox = ReadString(member, "org_email");
         if (ReadString(member, "userid") != userId || ReadString(member, "unionid") != unionId ||
             !member.TryGetProperty("active", out var active) || active.ValueKind != JsonValueKind.True)
         {
             throw Reject("DingTalk did not confirm an active member with the authorized identity.");
         }
-        if (TryReadMailbox(mailbox, out var enterprise) && StringComparer.OrdinalIgnoreCase.Equals(enterprise.Host, emailDomain))
+
+        var source = clientSources.TryGetValue(exchange.ClientId, out var clientSource) ? clientSource : defaultSource;
+        var organizationEmail = ReadString(member, "org_email");
+        var directoryEmail = ReadString(member, "email");
+        if (source != EmailSource.Directory && TryReadMailbox(organizationEmail, out var enterprise) &&
+            StringComparer.OrdinalIgnoreCase.Equals(enterprise.Host, emailDomain))
         {
-            return new DirectoryEmail(enterprise.Address, Verified: true);
+            var verified = assumeEmailVerified ?? (source is null);
+            if (string.IsNullOrEmpty(directoryEmail) || StringComparer.Ordinal.Equals(directoryEmail, enterprise.Address))
+            {
+                verified = VerifiedFlagOrDefault(member, "email_verified", verified);
+            }
+
+            return new DirectoryEmail(enterprise.Address, VerifiedFlagOrDefault(member, "org_email_verified", verified));
         }
-        if (includeDirectoryEmail && TryReadMailbox(ReadString(member, "email"), out var directory))
+        if ((source == EmailSource.Directory || source is null && includeDirectoryEmail) &&
+            TryReadMailbox(directoryEmail, out var directoryMailbox))
         {
-            var verified = verifiedDirectoryEmails.TryGetValue((exchange.ClientId, unionId), out var address) &&
-                StringComparer.Ordinal.Equals(directory.Address, address);
-            return new DirectoryEmail(directory.Address, verified);
+            var verified = assumeEmailVerified is true || verifiedDirectoryEmails.TryGetValue((exchange.ClientId, unionId), out var address) &&
+                StringComparer.Ordinal.Equals(directoryMailbox.Address, address);
+            return new DirectoryEmail(directoryMailbox.Address, VerifiedFlagOrDefault(member, "email_verified", verified));
         }
-        if (string.IsNullOrWhiteSpace(mailbox))
+        if (source == EmailSource.Directory)
+        {
+            throw Reject("DingTalk directory did not return a usable email for this member.");
+        }
+        if (string.IsNullOrWhiteSpace(organizationEmail))
         {
             throw Reject("DingTalk directory did not return an enterprise mailbox for this member.");
         }
         throw Reject("DingTalk enterprise mailbox does not match the configured email domain.");
     }
 
+    private static bool VerifiedFlagOrDefault(JsonElement member, string field, bool fallback) =>
+        member.TryGetProperty(field, out var verified) ? verified.ValueKind == JsonValueKind.True : fallback;
+
     private static bool TryReadMailbox(string? mailbox, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out MailAddress? result) =>
         MailAddress.TryCreate(mailbox, out result) && result.Address == mailbox;
 
     internal sealed record DirectoryEmail(string Address, bool Verified);
+
+    internal enum EmailSource
+    {
+        Enterprise,
+        Directory
+    }
 
     private async Task<JsonElement> PostAsync(string url, object payload, CancellationToken cancellationToken)
     {
