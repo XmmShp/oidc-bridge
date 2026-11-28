@@ -40,6 +40,9 @@ jobs:
       - name: Restore
         run: dotnet restore OidcBridge.slnx
 
+      - name: Verify Formatting
+        run: dotnet format OidcBridge.slnx --verify-no-changes --no-restore
+
       - name: Build
         run: dotnet build OidcBridge.slnx --configuration Release --no-restore
 

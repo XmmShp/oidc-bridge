@@ -1,6 +1,6 @@
-using System.Collections.Frozen;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
+using System.Collections.Frozen;
 
 namespace OidcBridge.Oidc;
 
@@ -53,17 +53,28 @@ public sealed class OidcClientRegistry : IDisposable
         {
             var section = _configuration.GetSection("Clients");
             // Reject scalar values rather than interpreting a typo as an intentional empty list.
-            if (!string.IsNullOrEmpty(section.Value)) throw InvalidClients();
+            if (!string.IsNullOrEmpty(section.Value))
+            {
+                throw InvalidClients();
+            }
+
             var clients = section.Get<List<OidcClient>>() ?? [];
             var result = new Dictionary<(string Provider, string ClientId), RegisteredOidcClient>();
             foreach (var client in clients)
             {
                 if (client is null || string.IsNullOrWhiteSpace(client.Provider) || string.IsNullOrWhiteSpace(client.ClientId) ||
                     client.RedirectUris is null || client.RedirectUris.Count == 0 ||
-                    client.RedirectUris.Any(uri => !OidcService.ValidRedirectUri(uri))) throw InvalidClients();
+                    client.RedirectUris.Any(uri => !OidcService.ValidRedirectUri(uri)))
+                {
+                    throw InvalidClients();
+                }
+
                 var registration = new RegisteredOidcClient(client.Provider, client.ClientId,
                     client.RedirectUris.ToFrozenSet(StringComparer.Ordinal), client.UpstreamScope ?? string.Empty);
-                if (!result.TryAdd((client.Provider.ToLowerInvariant(), client.ClientId), registration)) throw InvalidClients();
+                if (!result.TryAdd((client.Provider.ToLowerInvariant(), client.ClientId), registration))
+                {
+                    throw InvalidClients();
+                }
             }
             return result.ToFrozenDictionary();
         }

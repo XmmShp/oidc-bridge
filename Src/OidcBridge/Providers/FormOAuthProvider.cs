@@ -1,5 +1,5 @@
-using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
+using System.Text.Json;
 
 namespace OidcBridge.Providers;
 
@@ -22,20 +22,33 @@ public abstract class FormOAuthProvider(HttpClient client) : IOAuthProvider
     {
         var parameters = new Dictionary<string, string?>
         {
-            ["response_type"] = "code", ["client_id"] = request.ClientId,
-            ["redirect_uri"] = request.RedirectUri, ["state"] = request.State
+            ["response_type"] = "code",
+            ["client_id"] = request.ClientId,
+            ["redirect_uri"] = request.RedirectUri,
+            ["state"] = request.State
         };
         var scope = string.IsNullOrWhiteSpace(request.Scope) ? DefaultScope : request.Scope;
-        if (!string.IsNullOrWhiteSpace(scope)) parameters["scope"] = CommaSeparatedScope ? scope.Replace(' ', ',') : scope;
+        if (!string.IsNullOrWhiteSpace(scope))
+        {
+            parameters["scope"] = CommaSeparatedScope ? scope.Replace(' ', ',') : scope;
+        }
+
         if (!string.IsNullOrEmpty(request.CodeChallenge))
         {
             var method = string.IsNullOrEmpty(request.CodeChallengeMethod) ? "plain" : request.CodeChallengeMethod;
             if (!CodeChallengeMethods.Contains(method))
+            {
                 throw new OAuthProviderException("invalid_request", "This provider does not support the requested PKCE method.");
+            }
+
             parameters["code_challenge"] = request.CodeChallenge;
             parameters["code_challenge_method"] = method;
         }
-        if (SupportsPrompt && !string.IsNullOrEmpty(request.Prompt)) parameters["prompt"] = request.Prompt;
+        if (SupportsPrompt && !string.IsNullOrEmpty(request.Prompt))
+        {
+            parameters["prompt"] = request.Prompt;
+        }
+
         return QueryHelpers.AddQueryString(AuthorizeEndpoint, parameters);
     }
 
@@ -44,13 +57,19 @@ public abstract class FormOAuthProvider(HttpClient client) : IOAuthProvider
         ProviderHttp.RequireRedirectUri(request);
         var parameters = new Dictionary<string, string>
         {
-            ["grant_type"] = "authorization_code", ["client_id"] = request.ClientId,
-            ["client_secret"] = request.ClientSecret, ["code"] = request.Code, ["redirect_uri"] = request.RedirectUri
+            ["grant_type"] = "authorization_code",
+            ["client_id"] = request.ClientId,
+            ["client_secret"] = request.ClientSecret,
+            ["code"] = request.Code,
+            ["redirect_uri"] = request.RedirectUri
         };
         if (!string.IsNullOrEmpty(request.CodeVerifier))
         {
             if (CodeChallengeMethods.Count == 0)
+            {
                 throw new OAuthProviderException("invalid_request", "This provider does not support PKCE through this bridge.");
+            }
+
             parameters["code_verifier"] = request.CodeVerifier;
         }
         using var message = ProviderHttp.Request(HttpMethod.Post, TokenEndpoint);

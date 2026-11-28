@@ -1,6 +1,6 @@
-using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
 using OidcBridge.Providers;
+using System.Text.Json;
 using static OidcBridge.Tests.ProviderFixture;
 
 namespace OidcBridge.Tests;
@@ -24,9 +24,19 @@ public sealed class ProviderTests
         Assert.Equal(request.ClientId, query["client_id"]);
         Assert.Equal(request.RedirectUri, query["redirect_uri"]);
         Assert.Equal(request.State, query["state"]);
-        if (scope is null) Assert.False(query.ContainsKey("scope"));
-        else Assert.Equal(scope, query["scope"]);
-        if (name == "dingtalk") Assert.Equal("consent", query["prompt"]);
+        if (scope is null)
+        {
+            Assert.False(query.ContainsKey("scope"));
+        }
+        else
+        {
+            Assert.Equal(scope, query["scope"]);
+        }
+
+        if (name == "dingtalk")
+        {
+            Assert.Equal("consent", query["prompt"]);
+        }
     }
 
     [Theory]
@@ -95,10 +105,23 @@ public sealed class ProviderTests
             Assert.Equal("app", parameters[name == "dingtalk" ? "clientId" : "client_id"]);
             Assert.Equal("secret", parameters[name == "dingtalk" ? "clientSecret" : "client_secret"]);
             Assert.Equal("native-code", parameters["code"]);
-            if (name != "dingtalk") Assert.Equal("https://auth.example/provider/callback", parameters["redirect_uri"]);
-            if (verifier.Length > 0) Assert.Equal(verifier, parameters["code_verifier"]);
-            if (name == "qq") { Assert.Equal(HttpMethod.Get, request.Method); Assert.Equal("json", parameters["fmt"]); }
-            else Assert.Equal(HttpMethod.Post, request.Method);
+            if (name != "dingtalk")
+            {
+                Assert.Equal("https://auth.example/provider/callback", parameters["redirect_uri"]);
+            }
+
+            if (verifier.Length > 0)
+            {
+                Assert.Equal(verifier, parameters["code_verifier"]);
+            }
+
+            if (name == "qq")
+            { Assert.Equal(HttpMethod.Get, request.Method); Assert.Equal("json", parameters["fmt"]); }
+            else
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+            }
+
             return name == "dingtalk" ? Json("""{"accessToken":"native-access","expireIn":3600,"refreshToken":"native-refresh"}""") :
                 Json("""{"access_token":"native-access","expires_in":3600,"refresh_token":"native-refresh","scope":"one,two"}""");
         });
@@ -108,7 +131,10 @@ public sealed class ProviderTests
         Assert.Equal("native-refresh", token.RefreshToken);
         Assert.Equal(3600, token.ExpiresIn);
         Assert.Equal("Bearer", token.TokenType);
-        if (name != "dingtalk") Assert.Equal(name is "github" or "weibo" or "qq" ? "one two" : "one,two", token.Scope);
+        if (name != "dingtalk")
+        {
+            Assert.Equal(name is "github" or "weibo" or "qq" ? "one two" : "one,two", token.Scope);
+        }
     }
 
     [Fact]
@@ -146,8 +172,15 @@ public sealed class ProviderTests
             Assert.Equal(endpoint, request.RequestUri!.AbsoluteUri);
             var body = JsonSerializer.Deserialize<Dictionary<string, string>>(await request.Content!.ReadAsStringAsync())!;
             Assert.Equal("https://auth.example/provider/callback", body["redirect_uri"]);
-            if (verifier.Length > 0) Assert.Equal(verifier, body["code_verifier"]);
-            else Assert.False(body.ContainsKey("code_verifier"));
+            if (verifier.Length > 0)
+            {
+                Assert.Equal(verifier, body["code_verifier"]);
+            }
+            else
+            {
+                Assert.False(body.ContainsKey("code_verifier"));
+            }
+
             return Json("{\"access_token\":\"native-access\",\"expires_in\":3600}");
         });
         Assert.Equal("native-access", (await fixture.Provider.ExchangeAuthorizationCodeAsync(Token(verifier), default)).AccessToken);
@@ -175,7 +208,10 @@ public sealed class ProviderTests
     public async Task Token_RejectsRateLimitsAndMalformedResponses(string name)
     {
         using (var unavailable = new ProviderFixture(name, _ => Task.FromResult(Json("private-data", 429))))
+        {
             await Assert.ThrowsAsync<HttpRequestException>(() => unavailable.Provider.ExchangeAuthorizationCodeAsync(Token(), default));
+        }
+
         foreach (var body in new[] { "not-json", "[]", "{}" })
         {
             using var malformed = new ProviderFixture(name, _ => Task.FromResult(Json(body)));
@@ -192,9 +228,19 @@ public sealed class ProviderTests
     {
         using var fixture = new ProviderFixture(name, request =>
         {
-            if (name == "dingtalk") Assert.Equal("native-access", request.Headers.GetValues("x-acs-dingtalk-access-token").Single());
-            else if (name == "gitee") Assert.Equal("native-access", QueryHelpers.ParseQuery(request.RequestUri!.Query)["access_token"]);
-            else Assert.Equal("Bearer native-access", request.Headers.Authorization!.ToString());
+            if (name == "dingtalk")
+            {
+                Assert.Equal("native-access", request.Headers.GetValues("x-acs-dingtalk-access-token").Single());
+            }
+            else if (name == "gitee")
+            {
+                Assert.Equal("native-access", QueryHelpers.ParseQuery(request.RequestUri!.Query)["access_token"]);
+            }
+            else
+            {
+                Assert.Equal("Bearer native-access", request.Headers.Authorization!.ToString());
+            }
+
             return Task.FromResult(Json(body));
         });
         var user = JsonSerializer.SerializeToElement(await fixture.Provider.GetUserInfoAsync("native-access", default));
@@ -271,7 +317,10 @@ public sealed class ProviderTests
             Assert.Equal("123", QueryHelpers.ParseQuery(request.RequestUri!.Query)["uid"]);
             return Json(JsonSerializer.Serialize(new { idstr = returnedId, screen_name = "Weibo User" }));
         });
-        if (fails) await Assert.ThrowsAsync<JsonException>(() => fixture.Provider.GetUserInfoAsync("native-access", default));
+        if (fails)
+        {
+            await Assert.ThrowsAsync<JsonException>(() => fixture.Provider.GetUserInfoAsync("native-access", default));
+        }
         else
         {
             var user = JsonSerializer.SerializeToElement(await fixture.Provider.GetUserInfoAsync("native-access", default));
