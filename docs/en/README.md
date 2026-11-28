@@ -103,7 +103,7 @@ Exported diagnostics omit raw request paths and query strings, OAuth credentials
 
 ## DingTalk organization email
 
-Set `DingTalkOrganization:CorpId` for a DingTalk internal application. Give the application permission to read the consenting user's profile and organization directory details. At token exchange, the bridge verifies the selected organization and matches the consenting account to an active directory member. Both email sources come from the [DingTalk directory user details API](https://open.dingtalk.com/document/development/query-user-details).
+Set `DingTalkOrganization:CorpId` for a DingTalk internal application. The bridge sends this value as `corpId` along with the `openid corpid` scope so DingTalk can select the configured organization during authorization. Give the application permission to read the consenting user's profile and organization directory details. At token exchange, the bridge verifies the organization returned by DingTalk and matches the consenting account to an active directory member. Both email sources come from the [DingTalk directory user details API](https://open.dingtalk.com/document/development/query-user-details).
 
 ```json
 {

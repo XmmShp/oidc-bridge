@@ -36,6 +36,7 @@ public sealed class ProviderTests
         if (name == "dingtalk")
         {
             Assert.Equal("consent", query["prompt"]);
+            Assert.False(query.ContainsKey("corpId"));
         }
     }
 
