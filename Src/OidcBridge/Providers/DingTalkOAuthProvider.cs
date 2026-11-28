@@ -1,6 +1,6 @@
+using Microsoft.AspNetCore.WebUtilities;
 using System.Net;
 using System.Text.Json;
-using Microsoft.AspNetCore.WebUtilities;
 
 namespace OidcBridge.Providers;
 
@@ -18,7 +18,10 @@ public sealed class DingTalkOAuthProvider(HttpClient client) : IOAuthProvider
     public string BuildAuthorizationUrl(AuthorizationRequest request)
     {
         if (!string.IsNullOrEmpty(request.CodeChallenge))
+        {
             throw new OAuthProviderException("invalid_request", "DingTalk does not support PKCE through this bridge.");
+        }
+
         return QueryHelpers.AddQueryString(AuthorizeEndpoint, new Dictionary<string, string?>
         {
             ["client_id"] = request.ClientId,
@@ -42,10 +45,17 @@ public sealed class DingTalkOAuthProvider(HttpClient client) : IOAuthProvider
         using var document = await ReadResponseAsync(response, "invalid_grant", cancellationToken);
         var data = document.RootElement;
         var accessToken = String(data, "accessToken");
-        if (string.IsNullOrWhiteSpace(accessToken)) throw new JsonException("Missing DingTalk access token.");
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            throw new JsonException("Missing DingTalk access token.");
+        }
+
         if (!data.TryGetProperty("expireIn", out var expiry) || expiry.ValueKind != JsonValueKind.Number ||
             !expiry.TryGetInt64(out var seconds) || seconds <= 0)
+        {
             throw new JsonException("Invalid DingTalk token lifetime.");
+        }
+
         return new ProviderToken(accessToken, seconds, String(data, "refreshToken"));
     }
 
@@ -57,7 +67,11 @@ public sealed class DingTalkOAuthProvider(HttpClient client) : IOAuthProvider
         using var document = await ReadResponseAsync(response, "invalid_token", cancellationToken);
         var user = document.RootElement;
         var subject = String(user, "unionId");
-        if (string.IsNullOrWhiteSpace(subject)) throw new JsonException("Missing DingTalk subject.");
+        if (string.IsNullOrWhiteSpace(subject))
+        {
+            throw new JsonException("Missing DingTalk subject.");
+        }
+
         return new
         {
             sub = subject,
@@ -81,11 +95,16 @@ public sealed class DingTalkOAuthProvider(HttpClient client) : IOAuthProvider
     private static async Task<JsonDocument> ReadResponseAsync(HttpResponseMessage response, string defaultError, CancellationToken cancellationToken)
     {
         if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
             throw new HttpRequestException("DingTalk is unavailable.");
+        }
         // Keep upstream error bodies out of downstream responses; they may contain sensitive data.
         if (!response.IsSuccessStatusCode)
+        {
             throw new OAuthProviderException(defaultError == "invalid_grant" && response.StatusCode == HttpStatusCode.Unauthorized
                 ? "invalid_client" : defaultError, "DingTalk rejected the request.");
+        }
+
         var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)

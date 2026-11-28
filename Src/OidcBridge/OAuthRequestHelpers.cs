@@ -1,6 +1,6 @@
+using Microsoft.AspNetCore.WebUtilities;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.WebUtilities;
 
 namespace OidcBridge;
 
