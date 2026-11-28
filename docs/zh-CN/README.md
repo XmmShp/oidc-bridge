@@ -80,3 +80,23 @@ curl --cert client.pem --key client.key \
 ```
 
 面向公开浏览器登录时，反向代理可以对浏览器提供单向 HTTPS，再携带自己的客户端证书通过 mTLS 连接 Bridge。若由 Bridge 监听端点执行访问控制，请仅向授权对端开放 mTLS 端口，并关闭明文或单向 TLS 监听。客户端证书验证的是 TLS 对端，OIDC 令牌请求仍需提供已注册的平台凭据并通过原有 OIDC 校验。
+
+## OpenTelemetry
+
+设置 `OTEL_EXPORTER_OTLP_ENDPOINT` 即可导出日志、指标和链路。该变量默认未设置。以下示例使用 Collector 默认的 HTTP 接收端口，通过 HTTP/protobuf 发送 OTLP 数据。
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_SERVICE_NAME=oidc-bridge
+```
+
+容器可通过 `-e` 或部署环境传入相同变量。`OTEL_SERVICE_NAME` 默认是 `oidc-bridge`。如果使用 gRPC 接收端（通常是 4317 端口），请将协议设为 `grpc`。导出器需要鉴权时，通过密钥管理系统注入 `OTEL_EXPORTER_OTLP_HEADERS`。设置通用端点后，也可以用标准的 `OTEL_EXPORTER_OTLP_*` 变量分别覆盖各信号的导出配置。参阅 [OpenTelemetry .NET OTLP 导出器文档](https://github.com/open-telemetry/opentelemetry-dotnet/tree/main/src/OpenTelemetry.Exporter.OpenTelemetryProtocol#configuring-signals-when-using-useotlpexporter)。
+
+| 信号 | 导出内容 |
+| --- | --- |
+| 日志 | 结构化记录令牌请求拒绝、上游调用失败和客户端配置重载结果。请求内的日志可通过 trace ID 和 span ID 定位对应链路。 |
+| 指标 | ASP.NET Core 请求耗时和 .NET 运行时指标。`oidc_bridge.token.requests` 按平台和结果统计令牌请求。`oidc_bridge.upstream.duration` 按平台、操作和结果记录上游授权码兑换与资料查询耗时，单位为秒。 |
+| 链路 | ASP.NET Core 服务端 span 使用路由模板命名。上游授权码兑换和资料查询各有子 span。入站 W3C 链路上下文可关联调用方，浏览器重定向会发起独立请求。 |
+
+导出的遥测数据会排除原始请求路径和查询参数、OAuth 凭据、授权码、令牌、Cookie、用户资料及上游响应正文。Bridge 不会向上游 OAuth 平台转发链路上下文或 baggage。

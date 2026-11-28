@@ -48,6 +48,8 @@ export SigningKeyPath=/run/secrets/oidc-signing.pem
 
 The service captures `BaseUrl` and the supplied signing key at startup from the merged .NET configuration. `Clients` can be updated at runtime. For transport settings, see the [TLS and mTLS deployment guide](docs/en/README.md#tls-and-mtls).
 
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export logs, metrics, and traces to an OpenTelemetry Collector. See the [OpenTelemetry guide](docs/en/README.md#opentelemetry) for configuration and signal descriptions.
+
 ### Updating clients without restarting
 
 The service watches the standard JSON configuration files. Edit the root `Clients` array in `appsettings.json`; new requests use the complete validated replacement list after the file change is detected. Adding clients, changing callback allowlists or native scopes, and removing clients require no restart. Use a single JSON source for `Clients`: environment variables and environment-specific configuration files take precedence and can otherwise preserve or override entries from another file.

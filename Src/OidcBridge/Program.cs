@@ -2,8 +2,10 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using OidcBridge;
 using OidcBridge.Oidc;
 using OidcBridge.Providers;
+using OidcBridge.Telemetry;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddBridgeTelemetry();
 builder.Services.AddSingleton<ClientCertificateTrust>();
 builder.Services.AddOptions<KestrelServerOptions>()
     .Configure<ClientCertificateTrust>((options, trust) => trust.Configure(options));
@@ -47,10 +49,15 @@ app.Run();
 
 void addProvider<TProvider>() where TProvider : class, IOAuthProvider
 {
-    // Some upstream APIs require credentials in their query string. Do not log those URLs
-    // or follow redirects to a different upstream host.
+    // Some upstream APIs require credentials in their query string. Keep URLs and incoming
+    // trace context out of platform requests and diagnostics.
     builder.Services.AddHttpClient<TProvider>().RemoveAllLoggers()
-        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            ActivityHeadersPropagator = null,
+            AllowAutoRedirect = false,
+            UseCookies = false
+        });
     builder.Services.AddTransient<IOAuthProvider>(services => services.GetRequiredService<TProvider>());
 }
 

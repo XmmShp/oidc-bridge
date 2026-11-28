@@ -80,3 +80,23 @@ curl --cert client.pem --key client.key \
 ```
 
 For public browser sign-in, a reverse proxy can serve regular HTTPS to browsers and present its own client certificate over mTLS to the bridge. If the bridge listener is the security boundary, expose its mTLS port only to authorized peers and leave plaintext or server-only listeners off. Client certificates authenticate the TLS peer. OIDC token requests still use the registered platform credentials and existing OIDC validation.
+
+## OpenTelemetry
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to enable export for all three signals. It is unset by default. The example sends OTLP over HTTP/protobuf using the Collector's default HTTP receiver port.
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_SERVICE_NAME=oidc-bridge
+```
+
+Containers accept the same variables through `-e` or the deployment environment. `OTEL_SERVICE_NAME` defaults to `oidc-bridge`. Use `grpc` with a gRPC receiver (typically port 4317). Supply any exporter authentication through `OTEL_EXPORTER_OTLP_HEADERS` from your secret store. Standard per-signal `OTEL_EXPORTER_OTLP_*` overrides apply once the common endpoint is set. See the [OpenTelemetry .NET OTLP exporter](https://github.com/open-telemetry/opentelemetry-dotnet/tree/main/src/OpenTelemetry.Exporter.OpenTelemetryProtocol#configuring-signals-when-using-useotlpexporter).
+
+| Signal | What the bridge exports |
+| --- | --- |
+| Logs | Structured token rejections, upstream failures, and client configuration reload results. Request-scoped records carry trace and span IDs. |
+| Metrics | ASP.NET Core request duration and .NET runtime metrics. `oidc_bridge.token.requests` counts token results by provider and outcome. `oidc_bridge.upstream.duration` measures upstream code exchange and profile retrieval in seconds by provider, operation, and outcome. |
+| Traces | ASP.NET Core server spans named by route template and child spans for upstream code exchange and profile retrieval. Inbound W3C trace context correlates requests with the calling service. Browser redirects start separate requests. |
+
+Exported diagnostics omit raw request paths and query strings, OAuth credentials, codes, tokens, cookies, user profiles, and upstream response bodies. Trace context and baggage stay within the bridge's telemetry and are never forwarded to the upstream OAuth platforms.
