@@ -1,0 +1,66 @@
+# OIDC Bridge
+
+[English](../en/README.md) · [项目 README](../../README.md) · [开发规范](../../.standards/docs/zh-CN/README.md)
+
+OIDC Bridge 将支持的 OAuth 平台接入标准 OpenID Connect 授权码流程。[项目 README](../../README.md) 介绍了平台配置、客户端注册和本地开发方式。
+
+## TLS 与 mTLS
+
+OIDC Bridge 可以直接在 Kestrel 终止 TLS。本地开发或由反向代理终止 TLS 时，仍可使用原有 HTTP 监听方式。`BaseUrl` 用于生成公开的 issuer 和回调 URL，与监听地址独立。生产环境应填写外部可访问的 HTTPS URL。
+
+### 直接提供 HTTPS
+
+将以下内容加入现有配置。显式配置的 `Kestrel:Endpoints` 优先于 `ASPNETCORE_URLS`，包括容器默认使用的 HTTP 监听地址。
+
+```json
+{
+  "BaseUrl": "https://auth.example.com",
+  "Kestrel": {
+    "Endpoints": {
+      "Https": {
+        "Url": "https://0.0.0.0:8443",
+        "Certificate": {
+          "Path": "/tls/server.pfx"
+        }
+      }
+    }
+  }
+}
+```
+
+PFX 需要密码时，通过 `Kestrel__Endpoints__Https__Certificate__Password` 提供。使用 PEM 时，将 `Certificate:Path` 指向证书链文件，并把服务端证书放在首位。将 `Certificate:KeyPath` 指向私钥文件，私钥已加密时再配置 `Password`。路径可以是绝对路径，也可以相对于内容根目录。PFX、私钥和密码均为密钥材料。请只读挂载证书文件，并通过部署环境的密钥管理系统注入密码。参阅 [Kestrel 端点配置](https://learn.microsoft.com/zh-cn/aspnet/core/fundamentals/servers/kestrel/endpoints?view=aspnetcore-10.0)。
+
+### 要求客户端证书
+
+将 `Kestrel:Endpoints:Https:ClientCertificateMode` 设为 `RequireCertificate`。该监听端口的所有路由都会在 TLS 握手时要求有效的客户端证书，包括发现、授权和回调。默认值 `NoCertificate` 提供单向 TLS。
+
+| 配置 | 类型与默认值 | 作用 |
+| --- | --- | --- |
+| `Kestrel:ClientCertificateTrust:RootPath` | 可选路径，默认未设置 | 启动时加载 PEM 格式的根 CA 证书，仅接收能链接到该 CA 的客户端证书。省略时，Kestrel 使用操作系统信任库。客户端应发送所需的中间证书。 |
+| `Kestrel:ClientCertificateTrust:CheckRevocation` | 可选布尔值，默认 `false` | 设为 `true` 后在线检查客户端证书是否已吊销。启用前应确保所签发证书的吊销信息可访问。 |
+
+上述信任设置适用于请求客户端证书的监听端点。CA 的相对路径基于内容根目录。公开的 CA 证书不含私钥。替换客户端 CA 或修改吊销检查配置后需重启服务。Kestrel 设置遵循[项目 README 中的配置优先级](../../README.md#configuration)。环境变量用 `__` 分隔配置层级。
+
+以下命令以只读方式挂载 `./tls/server.pfx` 和 `./tls/client-ca.pem`。从宿主机环境传入 `SigningKey` 和 PFX 密码。若使用单向 HTTPS，去掉客户端证书模式和 CA 配置即可。
+
+```bash
+docker run -d --name oidc-bridge -p 443:8443 \
+  --mount type=bind,source="$(pwd)/tls",target=/tls,readonly \
+  -e BaseUrl=https://auth.example.com \
+  -e SigningKey \
+  -e Kestrel__Endpoints__Https__Url=https://0.0.0.0:8443 \
+  -e Kestrel__Endpoints__Https__Certificate__Path=/tls/server.pfx \
+  -e Kestrel__Endpoints__Https__Certificate__Password \
+  -e Kestrel__Endpoints__Https__ClientCertificateMode=RequireCertificate \
+  -e Kestrel__ClientCertificateTrust__RootPath=/tls/client-ca.pem \
+  ghcr.io/xmmshp/oidc-bridge:latest
+```
+
+在已信任服务端 CA 的客户端上验证 OIDC 发现端点。启用 `RequireCertificate` 后，同一请求若未提供客户端证书，应在握手阶段失败。
+
+```bash
+curl --cert client.pem --key client.key \
+  https://auth.example.com/dingtalk/.well-known/openid-configuration
+```
+
+面向公开浏览器登录时，反向代理可以对浏览器提供单向 HTTPS，再携带自己的客户端证书通过 mTLS 连接 Bridge。若由 Bridge 监听端点执行访问控制，请仅向授权对端开放 mTLS 端口，并关闭明文或单向 TLS 监听。客户端证书验证的是 TLS 对端，OIDC 令牌请求仍需提供已注册的平台凭据并通过原有 OIDC 校验。

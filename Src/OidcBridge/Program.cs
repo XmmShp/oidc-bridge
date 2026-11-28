@@ -1,8 +1,12 @@
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using OidcBridge;
-using OidcBridge.Providers;
 using OidcBridge.Oidc;
+using OidcBridge.Providers;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton<ClientCertificateTrust>();
+builder.Services.AddOptions<KestrelServerOptions>()
+    .Configure<ClientCertificateTrust>((options, trust) => trust.Configure(options));
 builder.Services.AddOptions<OidcBridgeOptions>()
     .Bind(builder.Configuration)
     .Validate(options => Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var uri) &&

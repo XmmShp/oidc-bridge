@@ -1,5 +1,7 @@
 # oidc-bridge
 
+[English documentation](docs/en/README.md) · [简体中文文档](docs/zh-CN/README.md)
+
 `oidc-bridge` turns platform OAuth login into an OpenID Connect authorization-code interface. OIDC is the service's core protocol: each adapter exposes discovery, authorization, token, userinfo, and JWKS endpoints. It is an ASP.NET Core (`net10.0`) service for identity brokers and web applications.
 
 Adapters support **DingTalk, Feishu, GitHub, Gitee, QQ, and Weibo** using OpenAPI directly, without platform SDKs. Platforms with their own standard OIDC discovery should be integrated directly.
@@ -44,7 +46,7 @@ export BaseUrl=https://auth.example.com/subroute
 export SigningKey='a-long-random-secret-string-kept-identical-on-all-instances'
 ```
 
-Configuration source and reload policy are separate: `BaseUrl` and `SigningKey` are captured at startup from the merged .NET configuration, regardless of which source supplied them. Only `Clients` is applied dynamically.
+`BaseUrl` and `SigningKey` are captured at startup from the merged .NET configuration. `Clients` can be updated at runtime. Kestrel transport settings are described in the [TLS and mTLS deployment guide](docs/en/README.md#tls-and-mtls).
 
 ### Updating clients without restarting
 

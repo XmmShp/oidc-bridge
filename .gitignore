@@ -4,3 +4,7 @@ obj/
 .vscode/
 TestResults/
 *.user
+*.pfx
+*.p12
+*.key
+/tls/

@@ -25,6 +25,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Verify Standards Adoption
+        run: python3 .standards/.ci/check-adoption.py
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
